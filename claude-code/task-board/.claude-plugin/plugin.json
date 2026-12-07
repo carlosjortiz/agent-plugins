@@ -1,7 +1,7 @@
 {
   "name": "task-board",
-  "version": "0.2.0",
-  "description": "Live task board: a clickable sidebar pane with Claude's plan, each task's status, phase, detail and tool calls, plus a one-line status above the prompt",
+  "version": "0.3.0",
+  "description": "Live task board: a clickable sidebar with Claude's plan for this session and the other sessions of the workspace, plus a one-line status above the prompt",
   "author": { "name": "krlosjortiz" },
   "license": "MIT",
   "keywords": ["mod", "tasks", "plan", "todo", "status"]
