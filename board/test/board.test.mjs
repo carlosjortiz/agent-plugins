@@ -140,3 +140,18 @@ test('session-delete removes a closed session and its board, and refuses a runni
   transcript(w, w.project, 'busy', [{ type: 'user' }])
   assert.equal(board(w, ['session-delete', 'busy', '--cwd', w.project]).code, 1)
 })
+
+test('fail ends a task as failed with its reason, and block keeps it waiting', () => {
+  const w = world()
+  board(w, ['add', 'Push', '--status', 'in_progress'])
+  board(w, ['add', 'Ask about visibility'])
+  board(w, ['fail', 'T1', '--note', 'remote refused'])
+  const out = board(w, ['block', 'T2', '--note', 'public or private?']).out
+  assert.match(out, /T1 ✖ Push\nT2 ⏸ Ask about visibility/)
+  const [push, ask] = read(path.join(w.store, 'boards', 's1.json')).tasks
+  assert.equal(push.status, 'failed')
+  assert.equal(push.note, 'remote refused')
+  assert.equal(typeof push.endedAt, 'number')
+  assert.equal(ask.status, 'blocked')
+  assert.equal(ask.endedAt, undefined)
+})

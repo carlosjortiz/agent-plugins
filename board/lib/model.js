@@ -1,6 +1,7 @@
 // Pure logic of task-board: no mods API calls here, so tests can call every function directly.
 
-export const STATUSES = ['pending', 'in_progress', 'done', 'blocked']
+// blocked: waits for a decision or for something outside. failed: ended without the result.
+export const STATUSES = ['pending', 'in_progress', 'done', 'blocked', 'failed']
 export const PHASES = ['planning', 'researching', 'coding', 'testing', 'reviewing', 'documenting', 'waiting']
 export const DAY = 24 * 60 * 60 * 1000
 
@@ -10,7 +11,7 @@ export const DAY = 24 * 60 * 60 * 1000
 //   Ids are never reused, so 'T3' names the same task for the whole session.
 
 export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve']
-const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '✖' }
+const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
 
 // Give old records (lists without ids) their ids, and make sure nextId is past every id.
 export function normalizeBoard(stored) {
@@ -59,7 +60,7 @@ function setFields(task, op, now, moves) {
       if (task.startedAt === undefined) task.startedAt = now
       moves.started.push(task)
     }
-    if (op.status === 'done') {
+    if (op.status === 'done' || op.status === 'failed') {
       task.endedAt = now
       moves.finished.push(task)
     } else {

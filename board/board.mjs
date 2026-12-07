@@ -5,7 +5,8 @@
 //   board goal "<text>"
 //   board add "<title>" [--status s] [--phase p] [--detail d] [--before T2]
 //   board update T2 [--status s] [--phase p] [--detail d] [--note n] [--title t]
-//   board start T2 [--phase p]      board done T2 [--detail d]      board block T2 --note "<why>"
+//   board start T2 [--phase p]      board done T2 [--detail d]
+//   board block T2 --note "<what decision or thing it waits for>"      board fail T2 --note "<why it failed>"
 //   board remove T2                 board list                      board pending
 //   board defer [T3] [--title t] [--detail "<context for a later session>"]
 //   board take P7K2                 board resolve P7K2
@@ -224,6 +225,7 @@ const SHORTCUTS = {
   start: (id, f) => ({ op: 'update', id, status: 'in_progress', ...(f.phase ? { phase: f.phase } : {}) }),
   done: (id, f) => ({ op: 'update', id, status: 'done', ...(f.detail ? { detail: f.detail } : {}) }),
   block: (id, f) => ({ op: 'update', id, status: 'blocked', ...(f.note ? { note: f.note } : {}) }),
+  fail: (id, f) => ({ op: 'update', id, status: 'failed', ...(f.note ? { note: f.note } : {}), ...(f.detail ? { detail: f.detail } : {}) }),
 }
 const FIELDS = ['status', 'phase', 'detail', 'note', 'title', 'before']
 const pick = (flags) => Object.fromEntries(FIELDS.filter((k) => typeof flags[k] === 'string').map((k) => [k, flags[k]]))
@@ -234,7 +236,7 @@ function opsFor(command, positional, flags) {
     case 'goal': return [{ op: 'goal', goal: positional.join(' ') }]
     case 'add': return [{ op: 'add', ...pick(flags), title: first }]
     case 'update': return [{ op: 'update', id: first, ...pick(flags) }]
-    case 'start': case 'done': case 'block': return [SHORTCUTS[command](first, flags)]
+    case 'start': case 'done': case 'block': case 'fail': return [SHORTCUTS[command](first, flags)]
     case 'remove': return [{ op: 'remove', id: first }]
     case 'list': return [{ op: 'list', scope: 'mine' }]
     case 'pending': return [{ op: 'list', scope: 'pending' }]
@@ -257,7 +259,7 @@ async function main() {
   const { positional, flags } = parseArgs(rest)
   const root = rootDir()
   if (!command || command === 'help' || flags.help) {
-    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 18).map((l) => l.slice(3)).join('\n') + '\n')
+    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 19).map((l) => l.slice(3)).join('\n') + '\n')
     return
   }
   if (command === 'hook') {
