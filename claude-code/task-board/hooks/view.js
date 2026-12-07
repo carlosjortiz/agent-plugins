@@ -3,6 +3,12 @@ import { formatAge, formatMs, formatStats, summarize } from './model.js'
 
 const ICON = { pending: '○', in_progress: '◉', done: '✔', blocked: '✖' }
 const COLOR = { pending: 'inactive', in_progress: 'claude', done: 'success', blocked: 'error' }
+// Sessions use diamonds, tasks use circles, so the two never look alike.
+const SESSION_MARK = {
+  busy: { icon: '◆', color: 'claude', label: 'working' },
+  open: { icon: '◈', color: 'success', label: 'open' },
+  closed: { icon: '◇', color: 'inactive', label: 'closed' },
+}
 const PREVIEW_OPS = 3
 const SESSIONS_SHOWN = 8
 
@@ -83,21 +89,30 @@ export function currentBox(ui, vm, h) {
 export function pendingBox(ui, vm, h) {
   const { Text } = ui
   const rows = []
-  for (const { record, tasks } of vm.pending) {
-    rows.push(Text({ dimColor: true, wrap: 'truncate-end', children: [vm.nameOf(record.sessionId) + ' · ' + formatAge(vm.now - record.updatedAt)] }))
+  for (const [n, { record, tasks }] of vm.pending.entries()) {
+    const group = []
+    group.push(ui.Box({
+      flexDirection: 'row',
+      children: [
+        Text({ color: SESSION_MARK.closed.color, children: [SESSION_MARK.closed.icon + ' '] }),
+        Text({ bold: true, wrap: 'truncate-end', children: [vm.nameOf(record.sessionId)] }),
+        Text({ dimColor: true, children: ['  ' + formatAge(vm.now - record.updatedAt)] }),
+      ],
+    }))
     for (const task of tasks) {
       const index = record.tasks.indexOf(task)
       const key = 'p:' + record.sessionId + ':' + index
-      rows.push(taskButton(ui, key, task, '', h.toggle(key)))
+      group.push(taskButton(ui, key, task, '', h.toggle(key)))
       if (!vm.expanded.has(key)) continue
-      if (task.detail) rows.push(line(ui, task.detail, { wrap: 'wrap' }))
-      if (record.cwd !== vm.cwd) rows.push(line(ui, record.cwd, { dimColor: true, wrap: 'truncate-start' }))
-      rows.push(actions(ui, [
+      if (task.detail) group.push(line(ui, task.detail, { wrap: 'wrap' }))
+      if (record.cwd !== vm.cwd) group.push(line(ui, record.cwd, { dimColor: true, wrap: 'truncate-start' }))
+      group.push(actions(ui, [
         ['p-work:' + record.sessionId + ':' + index, 'Work on it here', h.workHere(record, task)],
         ['p-open:' + record.sessionId + ':' + index, 'Open its session', h.openSession(record.sessionId, record.cwd)],
         ['p-dismiss:' + record.sessionId + ':' + index, 'Dismiss', h.dismiss(record.sessionId, task.title)],
       ]))
     }
+    rows.push(ui.Box({ flexDirection: 'column', marginTop: n === 0 ? 0 : 1, children: group }))
   }
   if (!rows.length) rows.push(Text({ dimColor: true, children: ['Nothing left open.'] }))
   return box(ui, 'Pending', vm.scopeLabel, rows)
@@ -108,35 +123,50 @@ export function sessionsBox(ui, vm, h) {
   const { Text, Button } = ui
   const rows = []
   const shown = vm.showAllSessions ? vm.here : vm.here.slice(0, SESSIONS_SHOWN)
-  for (const s of shown) {
+  for (const [n, s] of shown.entries()) {
     const key = 's:' + s.id
     const open = vm.expanded.has(key)
-    const state = s.id === vm.sessionId ? 'this one' : s.running ? s.running.status : formatAge(vm.now - s.mtimeMs)
-    const mark = s.id === vm.sessionId || s.running ? Text({ color: s.running?.status === 'busy' ? 'claude' : 'success', children: ['●'] }) : Text({ dimColor: true, children: ['○'] })
-    const tasks = s.record?.tasks?.length ? summarize(s.record.tasks) + ' · ' : ''
-    rows.push(Button({
-      key,
-      plain: true,
-      onPress: h.toggle(key),
-      children: [mark, ' ', Text({ children: [s.name] }), Text({ dimColor: true, children: ['  ' + tasks + state] })],
-    }))
-    if (!open) continue
-    if (s.id !== vm.sessionId && !s.running) {
-      rows.push(actions(ui, [
+    const isSelf = s.id === vm.sessionId
+    const mark = SESSION_MARK[s.running?.status === 'busy' ? 'busy' : s.running || isSelf ? 'open' : 'closed']
+    const state = isSelf ? 'this session' : s.running ? mark.label : 'closed ' + formatAge(vm.now - s.mtimeMs)
+    const tasks = s.record?.tasks?.length ? summarize(s.record.tasks) + ' tasks · ' : ''
+    const group = [
+      Button({
+        key,
+        plain: true,
+        onPress: h.toggle(key),
+        children: [
+          ui.Box({
+            flexDirection: 'column',
+            children: [
+              ui.Box({ flexDirection: 'row', children: [Text({ color: mark.color, children: [mark.icon + ' '] }), Text({ bold: true, wrap: 'truncate-end', children: [s.name] })] }),
+              Text({ dimColor: true, children: ['  ' + tasks + state] }),
+            ],
+          }),
+        ],
+      }),
+    ]
+    if (open && !isSelf && !s.running) {
+      group.push(actions(ui, [
         ['resume:' + s.id, 'Resume here', h.resumeHere(s.id)],
         ['tab:' + s.id, 'Open in new tab', h.openTab(s.id, vm.cwd, s.name)],
         ['delete:' + s.id, 'Delete', h.deleteSession(s.id, s.name)],
       ]))
-    } else if (s.id !== vm.sessionId) {
-      rows.push(line(ui, 'running in another terminal', { dimColor: true }))
+    } else if (open && !isSelf) {
+      group.push(line(ui, 'open in another terminal', { dimColor: true }))
     }
-    for (const task of s.record?.tasks ?? []) {
-      rows.push(line(ui, ICON[task.status] + ' ' + task.title, { color: COLOR[task.status], wrap: 'truncate-end' }))
+    if (open) {
+      for (const task of s.record?.tasks ?? []) {
+        group.push(line(ui, ICON[task.status] + ' ' + task.title, { color: COLOR[task.status], wrap: 'truncate-end' }))
+      }
     }
+    rows.push(ui.Box({ flexDirection: 'column', marginTop: n === 0 ? 0 : 1, children: group }))
   }
   if (vm.here.length > SESSIONS_SHOWN) {
     rows.push(Button({ key: 'more-sessions', plain: true, onPress: h.toggleAllSessions, label: vm.showAllSessions ? 'Show fewer' : 'Show ' + (vm.here.length - SESSIONS_SHOWN) + ' more' }))
   }
   if (!rows.length) rows.push(Text({ dimColor: true, children: ['No sessions yet.'] }))
+  rows.push(Text({ dimColor: true, children: [' '] }))
+  rows.push(Text({ dimColor: true, wrap: 'wrap', children: [Object.values(SESSION_MARK).map((m) => m.icon + ' ' + m.label).join('   ')] }))
   return box(ui, 'Sessions here', vm.here.length + ' in this folder', rows)
 }

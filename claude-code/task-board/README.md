@@ -16,8 +16,11 @@ A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a
 │   [Work on it here] [Open its session] [Dismiss]
 ╰──────────────────────────────────────╯
 ╭ Sessions here  12 in this folder ────╮
-│ ● Mod de tareas  1/3 · this one      │
-│ ○ Backup de MongoDB  2d ago          │
+│ ◆ Mod de tareas                      │
+│   1/3 tasks · this session           │
+│                                      │
+│ ◇ Backup de MongoDB                  │
+│   closed 2d ago                      │
 │   [Resume here] [Open in new tab] [Delete]
 ╰──────────────────────────────────────╯
 ```
@@ -31,7 +34,7 @@ A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a
   - anywhere else: the whole workspace, from herdr's workspaces (`~/.config/herdr-app/shared.json`).
 
   A pending task has three actions. **Work on it here** writes it into the prompt. **Open its session** resumes that session. **Dismiss** hides the task.
-- **Sessions here**: every session opened from this exact folder, newest first, with its name and its progress. `●` marks a running session. A closed session has three actions. **Resume here** loads it in this view. **Open in new tab** opens a herdr tab (or a Windows Terminal tab outside herdr) that runs `claude --resume <id>`. **Delete** removes its transcript, after you confirm.
+- **Sessions here**: every session opened from this exact folder, newest first. Each session is a two-line card with a blank row between cards: its name, then its progress and state. Diamonds mark the state, so sessions never look like the task circles: `◆` working, `◈` open, `◇` closed. A closed session has three actions. **Resume here** loads it in this view. **Open in new tab** opens a herdr tab (or a Windows Terminal tab outside herdr) that runs `claude --resume <id>`. **Delete** removes its transcript, after you confirm.
 
 One line above the prompt shows the current task, its phase and what Claude runs now. Press it, or type `/board`, to open the pane with the keyboard.
 

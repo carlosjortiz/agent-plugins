@@ -224,8 +224,12 @@ test('the sessions box lists this folder\'s sessions with their titles', async (
 
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'Backup de MongoDB' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '  2d ago' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '  this one' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  closed 2d ago' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  this session' })).toBeDefined()
+  // Sessions use diamonds, so they never look like the task circles.
+  expect(await pane.find({ type: 'Text', text: '◈ ' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '◇ ' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /●|○/ })).toBeUndefined()
 
   await pane.press({ key: 's:old' })
   await pane.press({ key: 'resume:old' })
