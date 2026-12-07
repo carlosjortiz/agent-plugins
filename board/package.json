@@ -1,0 +1,11 @@
+{
+  "name": "board",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Task board CLI for coding agents: boards and pending work as plain files, shown by the herdr Tasks panel",
+  "type": "module",
+  "bin": { "board": "./board.mjs" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

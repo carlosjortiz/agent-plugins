@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+// board: a task board for coding agents, kept as plain files in ~/.agent-board and shown by the herdr "Tasks" panel.
+//
+// Usage (the session comes from $CLAUDE_CODE_SESSION_ID, or --session <id>):
+//   board goal "<text>"
+//   board add "<title>" [--status s] [--phase p] [--detail d] [--before T2]
+//   board update T2 [--status s] [--phase p] [--detail d] [--note n] [--title t]
+//   board start T2 [--phase p]      board done T2 [--detail d]      board block T2 --note "<why>"
+//   board remove T2                 board list                      board pending
+//   board defer [T3] [--title t] [--detail "<context for a later session>"]
+//   board take P7K2                 board resolve P7K2
+//   board ops '<json list of operations>'
+// For programs:
+//   board hook                      reads a Claude Code hook event on stdin
+//   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
+//   board session-delete <id> --cwd <dir>
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, locate, normalizeBoard, normPath, sessionName,
+  snapshotOf, writtenFile,
+} from './lib/model.js'
+import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
+import { diffFiles, workingCopy } from './lib/git.js'
+import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
+
+const KEEP_OPS = 40
+const KEEP_DAYS = 30
+const DAY = 24 * 60 * 60 * 1000
+
+// ---------- arguments ----------
+
+function parseArgs(argv) {
+  const positional = []
+  const flags = {}
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a.startsWith('--')) {
+      const name = a.slice(2)
+      const next = argv[i + 1]
+      if (next === undefined || next.startsWith('--')) flags[name] = true
+      else {
+        flags[name] = next
+        i++
+      }
+    } else positional.push(a)
+  }
+  return { positional, flags }
+}
+
+function fail(message, code = 1) {
+  process.stderr.write(message + '\n')
+  process.exit(code)
+}
+
+// ---------- where a session stands ----------
+
+function herdrWorkspaces() {
+  const shared = readJson(path.join(os.homedir(), '.config', 'herdr-app', 'shared.json'))
+  return Array.isArray(shared?.workspaces) ? shared.workspaces : []
+}
+
+export function placeOf(cwd) {
+  const workspaces = herdrWorkspaces()
+  let devspace = null
+  for (const dir of ancestorsUpTo(cwd, workspaces)) {
+    const name = path.basename(dir).toLowerCase()
+    if (name.endsWith('-devspace') || fs.existsSync(path.join(dir, '.claude', 'devspace.config.json'))) {
+      devspace = dir
+      break
+    }
+  }
+  const place = locate(cwd, workspaces, devspace)
+  const name = place.level === 'workspace' && place.workspace ? place.workspace : place.node.split('\\').pop()
+  return { ...place, name }
+}
+
+function pendingInScope(root, scope) {
+  return listPending(root)
+    .filter((it) => it?.id && it.origin?.cwd && scope.some((r) => normPath(it.origin.cwd) === r || normPath(it.origin.cwd).startsWith(r + '\\')))
+    .sort((a, b) => b.createdAt - a.createdAt)
+}
+
+function newPendingId(now, taken) {
+  let n = Math.floor(now / 7) % 1679616
+  let id
+  do id = 'P' + (n++ % 1679616).toString(36).padStart(4, '0')
+  while (taken.has(id))
+  taken.add(id)
+  return id
+}
+
+// ---------- the board of one session ----------
+
+function freshRecord(sessionId, cwd) {
+  return { sessionId, agent: process.env.CLAUDECODE ? 'claude-code' : process.env.AGENT_BOARD_AGENT || null, terminal: null, cwd, updatedAt: 0, goal: '', nextId: 1, tasks: [], activity: null }
+}
+
+// Read, change and write a session's board under its lock. `change` returns what to print.
+function withBoard(root, sessionId, cwd, change) {
+  const file = boardFile(root, sessionId)
+  return withLock(file, () => {
+    const stored = readJson(file)
+    const record = stored ? { ...stored, ...normalizeBoard(stored) } : freshRecord(sessionId, cwd)
+    if (!record.cwd) record.cwd = cwd
+    if (process.env.HC_TERMINAL_ID) record.terminal = process.env.HC_TERMINAL_ID
+    const out = change(record)
+    if (out?.skipWrite) return out
+    record.updatedAt = Date.now()
+    writeJson(file, record)
+    return out
+  })
+}
+
+function snapshotTask(task, dir) {
+  const root = dir && workingCopy(dir)
+  if (!root) return
+  const key = normPath(root)
+  task.git = task.git ?? { snaps: {} }
+  if (task.git.snaps[key]) return
+  task.git.snaps[key] = { path: root, snap: snapshotOf(diffFiles(root)) }
+}
+
+function statsOf(task) {
+  let total = { modified: 0, added: 0, plus: 0, minus: 0 }
+  for (const { path: root, snap } of Object.values(task.git?.snaps ?? {})) {
+    if (fs.existsSync(root)) total = addStats(total, gitDelta(snap, diffFiles(root)))
+  }
+  return total
+}
+
+function selfName(root, record) {
+  const here = sessionsHere(record.cwd, { selfId: record.sessionId, records: [record], cache: cacheFile(root, 'titles-' + normPath(record.cwd).replace(/[^a-z0-9]/g, '-')) })
+  return here.find((s) => s.id === record.sessionId)?.name ?? sessionName({}, null, record, record.sessionId)
+}
+
+// Apply board operations for a session, with pending items and git numbers. Returns the text to print.
+export function runOps(root, sessionId, cwd, ops) {
+  const place = placeOf(cwd)
+  return withBoard(root, sessionId, cwd, (record) => {
+    const now = Date.now()
+    const pending = pendingInScope(root, place.scope)
+    const taken = new Set(listPending(root).map((it) => it.id))
+    const origin = { sessionId, cwd: record.cwd, name: selfName(root, record) }
+    const result = applyOps(record, ops, now, { pending, origin, makeId: () => newPendingId(now, taken) })
+    if (result.error) return { error: result.error, skipWrite: true }
+    Object.assign(record, result.board)
+    for (const task of result.started) snapshotTask(task, record.cwd)
+    for (const task of result.finished) if (task.git) task.git.stats = statsOf(task)
+    for (const item of result.pendingAdd) writeJson(pendingFile(root, item.id), item)
+    for (const id of result.pendingRemove) removeFile(pendingFile(root, id))
+    return { text: [...result.lines, '', formatBoard(record)].join('\n'), skipWrite: !result.changed }
+  })
+}
+
+// ---------- Claude Code hooks ----------
+
+export function handleHook(root, input) {
+  if (!input?.session_id || input.agent_id) return // subagents do not touch the board
+  const event = input.hook_event_name
+  const cwd = input.cwd || process.cwd()
+  if (event === 'PreToolUse') {
+    const call = { tool: input.tool_name, ...(input.tool_input ?? {}) }
+    withBoard(root, input.session_id, cwd, (record) => {
+      const label = describeCall(call)
+      record.activity = { text: label, at: Date.now() }
+      const task = record.tasks.find((t) => t.status === 'in_progress')
+      if (task) {
+        task.ops = [...(task.ops ?? []), { label, at: Date.now() }].slice(-KEEP_OPS)
+        const file = writtenFile(call)
+        if (file) snapshotTask(task, path.dirname(path.resolve(cwd, file)))
+      }
+    })
+  } else if (event === 'SessionStart') {
+    withBoard(root, input.session_id, cwd, (record) => {
+      record.cwd = record.cwd || cwd
+      record.transcript = input.transcript_path ?? record.transcript ?? null
+    })
+  } else if (event === 'Stop' || event === 'SessionEnd') {
+    if (fs.existsSync(boardFile(root, input.session_id))) withBoard(root, input.session_id, cwd, (record) => { record.activity = null })
+  }
+}
+
+// ---------- the panel's data ----------
+
+export function view(root, cwd, terminal) {
+  const now = Date.now()
+  const place = placeOf(cwd)
+  const records = listBoards(root)
+  for (const r of records) if (now - (r.updatedAt ?? 0) > KEEP_DAYS * DAY) removeFile(boardFile(root, r.sessionId))
+  const running = runningSessions()
+  // This session: the board of the agent in the focused terminal.
+  const mine = terminal
+    ? records.filter((r) => r.terminal === terminal && running.has(r.sessionId)).sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+    : null
+  let current = null
+  if (mine) {
+    current = { ...mine, ...normalizeBoard(mine) }
+    for (const task of current.tasks) if (task.status === 'in_progress' && task.git) task.liveStats = statsOf(task)
+  }
+  const sessions = sessionsHere(cwd, { selfId: current?.sessionId ?? null, records, cache: cacheFile(root, 'titles-' + normPath(cwd).replace(/[^a-z0-9]/g, '-')) })
+  const byId = new Map(records.map((r) => [r.sessionId, r]))
+  return {
+    now,
+    scope: { level: place.level, name: place.name },
+    current: current ? { ...current, name: sessions.find((s) => s.id === current.sessionId)?.name ?? current.goal } : null,
+    pending: pendingInScope(root, place.scope).map((it) => ({
+      ...it,
+      isOpen: running.has(it.origin.sessionId),
+      terminal: running.has(it.origin.sessionId) ? records.find((r) => r.sessionId === it.origin.sessionId)?.terminal ?? null : null,
+    })),
+    sessions: sessions.map((s) => {
+      const r = byId.get(s.id)
+      return { ...s, terminal: r?.terminal ?? null, done: r ? r.tasks.filter((t) => t.status === 'done').length : 0, total: r ? r.tasks.length : 0 }
+    }),
+  }
+}
+
+// ---------- commands ----------
+
+const SHORTCUTS = {
+  start: (id, f) => ({ op: 'update', id, status: 'in_progress', ...(f.phase ? { phase: f.phase } : {}) }),
+  done: (id, f) => ({ op: 'update', id, status: 'done', ...(f.detail ? { detail: f.detail } : {}) }),
+  block: (id, f) => ({ op: 'update', id, status: 'blocked', ...(f.note ? { note: f.note } : {}) }),
+}
+const FIELDS = ['status', 'phase', 'detail', 'note', 'title', 'before']
+const pick = (flags) => Object.fromEntries(FIELDS.filter((k) => typeof flags[k] === 'string').map((k) => [k, flags[k]]))
+
+function opsFor(command, positional, flags) {
+  const [first] = positional
+  switch (command) {
+    case 'goal': return [{ op: 'goal', goal: positional.join(' ') }]
+    case 'add': return [{ op: 'add', ...pick(flags), title: first }]
+    case 'update': return [{ op: 'update', id: first, ...pick(flags) }]
+    case 'start': case 'done': case 'block': return [SHORTCUTS[command](first, flags)]
+    case 'remove': return [{ op: 'remove', id: first }]
+    case 'list': return [{ op: 'list', scope: 'mine' }]
+    case 'pending': return [{ op: 'list', scope: 'pending' }]
+    case 'defer': return [{ op: 'defer', ...(first ? { id: first } : {}), ...pick(flags) }]
+    case 'take': return [{ op: 'take', id: first }]
+    case 'resolve': return [{ op: 'resolve', id: first }]
+    case 'ops': return JSON.parse(first ?? '[]')
+    default: return null
+  }
+}
+
+async function readStdin() {
+  let text = ''
+  for await (const chunk of process.stdin) text += chunk
+  return text
+}
+
+async function main() {
+  const [command, ...rest] = process.argv.slice(2)
+  const { positional, flags } = parseArgs(rest)
+  const root = rootDir()
+  if (!command || command === 'help' || flags.help) {
+    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 18).map((l) => l.slice(3)).join('\n') + '\n')
+    return
+  }
+  if (command === 'hook') {
+    try {
+      handleHook(root, JSON.parse(await readStdin()))
+    } catch (error) {
+      process.stderr.write('board hook: ' + error.message + '\n') // never block Claude
+    }
+    return
+  }
+  if (command === 'view') {
+    const cwd = typeof flags.cwd === 'string' ? flags.cwd : process.cwd()
+    process.stdout.write(JSON.stringify(view(root, cwd, typeof flags.terminal === 'string' ? flags.terminal : null)))
+    return
+  }
+  if (command === 'session-delete') {
+    deleteSession(typeof flags.cwd === 'string' ? flags.cwd : process.cwd(), positional[0])
+    removeFile(boardFile(root, positional[0]))
+    process.stdout.write('deleted ' + positional[0] + '\n')
+    return
+  }
+  const ops = opsFor(command, positional, flags)
+  if (!ops) fail('board: unknown command "' + command + '". Run board help.')
+  const sessionId = typeof flags.session === 'string' ? flags.session : process.env.CLAUDE_CODE_SESSION_ID
+  if (!sessionId) fail('board: no session. Run it from a Claude Code session, or pass --session <id>.')
+  const stored = readJson(boardFile(root, sessionId))
+  const cwd = stored?.cwd || (typeof flags.cwd === 'string' ? flags.cwd : process.cwd())
+  const result = runOps(root, sessionId, cwd, ops)
+  if (result.error) fail('Nothing changed. ' + result.error + '.')
+  process.stdout.write(result.text + '\n')
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((error) => fail('board: ' + error.message))

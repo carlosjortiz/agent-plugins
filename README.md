@@ -1,12 +1,14 @@
 # agent-plugins
 
-Personal plugins for coding agents. One folder per agent, one subfolder per plugin.
+Personal plugins and tools for coding agents.
 
-| Plugin | Agent | What it does |
+| Folder | Agent | What it does |
 | --- | --- | --- |
-| [automata](claude-code/automata/README.md) | Claude Code | `aa:mode` working style, playbooks and agents (fork of pstack) |
-| [task-board](claude-code/task-board/README.md) | Claude Code | Mod: side pane with this session's tasks, a global list of work put off for later, and the sessions of this folder |
+| [claude-code/automata](claude-code/automata/README.md) | Claude Code | `aa:mode` working style, playbooks and agents (fork of pstack) |
+| [board](board/README.md) | Any (Claude Code today) | Task board CLI. Agents write their steps and put-off work to plain files, and herdr's Tasks tab shows them. |
 
 ## Load
 
 The skill-scope launcher (`D:\personal\py-script-tools\skill-scope\claude.ps1`) passes one `--plugin-dir` for each folder in `claude-code/`, only under `D:\personal`, `D:\businet` and `D:\bitallink`. A new plugin folder loads in the next session with no other change.
+
+`board` is not a plugin: Claude Code reaches it through `~/bin/board`, hooks in `~/.claude/settings.personal.json` and a rule in `~/.claude/CLAUDE.personal.md`.

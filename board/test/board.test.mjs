@@ -1,0 +1,142 @@
+// Run with: node --test   (from the board folder)
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const CLI = fileURLToPath(new URL('../board.mjs', import.meta.url))
+
+// A fresh world per test: a board store, a Claude config folder, and a project folder that is a git repo.
+function world() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'board-test-'))
+  const w = { base, store: path.join(base, 'store'), claude: path.join(base, 'claude'), project: path.join(base, 'project') }
+  fs.mkdirSync(w.project, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: w.project })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: w.project })
+  return w
+}
+
+function board(w, args, { session = 's1', input, terminal = 't1' } = {}) {
+  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, HC_TERMINAL_ID: terminal, CLAUDE_CODE_SESSION_ID: session, CLAUDECODE: '1' }
+  try {
+    return { code: 0, out: execFileSync(process.execPath, [CLI, ...args], { cwd: w.project, env, input, encoding: 'utf8' }) }
+  } catch (error) {
+    return { code: error.status, out: String(error.stdout) + String(error.stderr) }
+  }
+}
+
+const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
+const running = (w, pid, sessionId, cwd) => {
+  fs.mkdirSync(path.join(w.claude, 'sessions'), { recursive: true })
+  fs.writeFileSync(path.join(w.claude, 'sessions', pid + '.json'), JSON.stringify({ pid, sessionId, cwd, status: 'busy' }))
+}
+const transcript = (w, cwd, id, lines) => {
+  const dir = path.join(w.claude, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, id + '.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+}
+
+test('the CLI keeps a board with stable ids and answers like the old tool', () => {
+  const w = world()
+  board(w, ['goal', 'Ship', 'it'])
+  assert.match(board(w, ['add', 'Build', '--status', 'in_progress', '--phase', 'coding']).out, /added T1/)
+  board(w, ['add', 'Test'])
+  board(w, ['remove', 'T2'])
+  const out = board(w, ['add', 'Test again']).out
+  assert.match(out, /added T3/)
+  assert.match(out, /Goal: Ship it\nT1 ◉ Build \[coding\]\nT3 ○ Test again/)
+  const record = read(path.join(w.store, 'boards', 's1.json'))
+  assert.equal(record.terminal, 't1')
+  assert.equal(record.agent, 'claude-code')
+})
+
+test('a bad command changes nothing and exits with 1', () => {
+  const w = world()
+  board(w, ['add', 'Build'])
+  const before = fs.readFileSync(path.join(w.store, 'boards', 's1.json'), 'utf8')
+  const r = board(w, ['done', 'T7'])
+  assert.equal(r.code, 1)
+  assert.match(r.out, /Nothing changed\. op 1 \(update\): no task T7\./)
+  assert.equal(fs.readFileSync(path.join(w.store, 'boards', 's1.json'), 'utf8'), before)
+})
+
+test('defer moves a task to the pending store, and another session takes it', () => {
+  const w = world()
+  board(w, ['add', 'Fix the timeout', '--detail', 'Slow networks.'])
+  const id = /deferred T1 as (P\w{4})/.exec(board(w, ['defer', 'T1', '--detail', 'Throttle to 3G.']).out)[1]
+  const item = read(path.join(w.store, 'pending', id + '.json'))
+  assert.equal(item.detail, 'Throttle to 3G.')
+  assert.equal(item.origin.sessionId, 's1')
+  assert.match(board(w, ['pending'], { session: 's2' }).out, new RegExp(id + ' Fix the timeout'))
+  assert.match(board(w, ['take', id], { session: 's2' }).out, new RegExp('took ' + id + ' as T1'))
+  assert.equal(fs.existsSync(path.join(w.store, 'pending', id + '.json')), false)
+})
+
+test('a finished task records the git changes made while it ran', () => {
+  const w = world()
+  fs.writeFileSync(path.join(w.project, 'old.txt'), 'a\n')
+  execFileSync('git', ['add', '.'], { cwd: w.project })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'old'], { cwd: w.project })
+  board(w, ['add', 'Code it', '--status', 'in_progress'])
+  fs.writeFileSync(path.join(w.project, 'old.txt'), 'a\nb\nc\n')
+  fs.writeFileSync(path.join(w.project, 'new.txt'), '1\n2\n3\n4\n')
+  board(w, ['done', 'T1'])
+  const task = read(path.join(w.store, 'boards', 's1.json')).tasks[0]
+  assert.deepEqual(task.git.stats, { modified: 1, added: 1, plus: 6, minus: 0 })
+})
+
+test('the PreToolUse hook records the activity and the tool calls of the active task', () => {
+  const w = world()
+  board(w, ['add', 'Code it', '--status', 'in_progress'])
+  const event = { session_id: 's1', hook_event_name: 'PreToolUse', cwd: w.project, tool_name: 'Edit', tool_input: { file_path: path.join(w.project, 'x.js') } }
+  board(w, ['hook'], { input: JSON.stringify(event) })
+  let record = read(path.join(w.store, 'boards', 's1.json'))
+  assert.equal(record.activity.text, 'editing x.js')
+  assert.deepEqual(record.tasks[0].ops.map((o) => o.label), ['editing x.js'])
+  board(w, ['hook'], { input: JSON.stringify({ session_id: 's1', hook_event_name: 'Stop', cwd: w.project }) })
+  record = read(path.join(w.store, 'boards', 's1.json'))
+  assert.equal(record.activity, null)
+  // A subagent's tool calls never touch the board.
+  board(w, ['hook'], { input: JSON.stringify({ ...event, agent_id: 'sub', tool_input: { file_path: 'y.js' } }) })
+  assert.equal(read(path.join(w.store, 'boards', 's1.json')).activity, null)
+})
+
+test('the view finds this session by the focused terminal, with pending items and the sessions of the folder', () => {
+  const w = world()
+  board(w, ['goal', 'Live work'], { session: 'live', terminal: 't9' })
+  board(w, ['add', 'Doing it', '--status', 'in_progress'], { session: 'live', terminal: 't9' })
+  board(w, ['add', 'Later'], { session: 'old', terminal: 't2' })
+  board(w, ['defer', 'T1'], { session: 'old', terminal: 't2' })
+  running(w, 100, 'live', w.project)
+  transcript(w, w.project, 'live', [{ type: 'mode', timestamp: '2026-03-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'ai-title', aiTitle: 'Live work title' }])
+  transcript(w, w.project, 'old', [{ type: 'mode', timestamp: '2026-01-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'custom-title', customTitle: 'Old work' }])
+  transcript(w, w.project, 'probe', [{ type: 'mode', timestamp: '2026-04-01T00:00:00Z', entrypoint: 'sdk-cli' }, { type: 'user' }])
+  transcript(w, w.project, 'empty', [{ type: 'mode' }])
+
+  const v = JSON.parse(board(w, ['view', '--cwd', w.project, '--terminal', 't9']).out)
+  assert.equal(v.current.sessionId, 'live')
+  assert.equal(v.current.name, 'Live work title')
+  assert.deepEqual(v.pending.map((p) => p.title), ['Later'])
+  assert.equal(v.pending[0].isOpen, false)
+  assert.deepEqual(v.sessions.map((s) => s.name), ['Live work title', 'Old work'])
+  assert.equal(v.sessions[0].running.status, 'busy')
+  assert.deepEqual([v.sessions[1].done, v.sessions[1].total], [0, 0])
+
+  // A terminal with no running agent session has no current board.
+  assert.equal(JSON.parse(board(w, ['view', '--cwd', w.project, '--terminal', 't2']).out).current, null)
+})
+
+test('session-delete removes a closed session and its board, and refuses a running one', () => {
+  const w = world()
+  transcript(w, w.project, 'gone', [{ type: 'user' }])
+  fs.mkdirSync(path.join(w.claude, 'projects', w.project.replace(/[^a-zA-Z0-9]/g, '-'), 'gone', 'subagents'), { recursive: true })
+  board(w, ['add', 'x'], { session: 'gone' })
+  assert.equal(board(w, ['session-delete', 'gone', '--cwd', w.project]).code, 0)
+  assert.equal(fs.existsSync(path.join(w.store, 'boards', 'gone.json')), false)
+  running(w, 7, 'busy', w.project)
+  transcript(w, w.project, 'busy', [{ type: 'user' }])
+  assert.equal(board(w, ['session-delete', 'busy', '--cwd', w.project]).code, 1)
+})
