@@ -56,17 +56,18 @@ export function formatBoard(board) {
 }
 
 // ---------- pending: one global list of work put off for later ----------
-//   Item = { id: 'P<4 chars>', title, detail?, createdAt, origin: { sessionId, cwd, name } }
-//   The origin is where the item was put off: the session to open for its context.
+//   Item = { id: 'P<4 chars>', title, detail?, createdAt, origin: { sessionId, cwd, home?, name } }
+//   The origin is where the item was put off: the session to open for its context. `home` is the
+//   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
 
 export function formatPending(items) {
   if (!items.length) return 'Pending is empty here.'
   return items.map((it) => it.id + ' ' + it.title + (it.detail ? ' — ' + it.detail : '')).join('\n')
 }
 
-// The items whose origin folder is inside `scope`, newest first.
+// The items that belong inside `scope`, newest first.
 export function pendingInScope(items, scope) {
-  return items.filter((it) => scope.some((root) => isUnder(it.origin?.cwd, root))).sort((a, b) => b.createdAt - a.createdAt)
+  return items.filter((it) => scope.some((root) => isUnder(it.origin?.home ?? it.origin?.cwd, root))).sort((a, b) => b.createdAt - a.createdAt)
 }
 
 // The current group, made (G1, no goal yet) when the board has none.
@@ -332,8 +333,15 @@ export function locate(cwd, workspaces, devspaceDir) {
     }
     return { level: 'devspace', workspace: ws?.name ?? null, scope: [normPath(devspaceDir)], node: normPath(devspaceDir) }
   }
-  const roots = ws ? ws.roots.map(normPath) : [normPath(cwd)]
-  return { level: 'workspace', workspace: ws?.name ?? null, scope: roots, node: normPath(cwd) }
+  const root = ws ? ws.roots.map(normPath).filter((r) => isUnder(cwd, r)).sort((a, b) => b.length - a.length)[0] : null
+  if (!root || normPath(cwd) === root) {
+    const roots = ws ? ws.roots.map(normPath) : [normPath(cwd)]
+    return { level: 'workspace', workspace: ws?.name ?? null, scope: roots, node: normPath(cwd) }
+  }
+  // Any other folder of the workspace (herdr-config, a tools folder) is a space of its own: the first
+  // folder under the workspace root, with everything inside it.
+  const space = root + '\\' + normPath(cwd).slice(root.length + 1).split('\\')[0]
+  return { level: 'space', workspace: ws.name, scope: [space], node: space }
 }
 
 // The folder names between `cwd` and its workspace root, deepest first: where to look for a devspace.

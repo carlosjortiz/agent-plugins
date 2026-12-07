@@ -20,11 +20,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, locate, normalizeBoard, normPath, sessionName,
+  addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, locate, normalizeBoard, normPath, pendingInScope, sessionName,
   snapshotOf, writtenFile,
 } from './lib/model.js'
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
-import { diffFiles, workingCopy } from './lib/git.js'
+import { diffFiles, homeOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 
 const KEEP_OPS = 40
@@ -63,7 +63,9 @@ function herdrWorkspaces() {
   return Array.isArray(shared?.workspaces) ? shared.workspaces : []
 }
 
-export function placeOf(cwd) {
+// Where a folder stands. A linked worktree stands where its repository does.
+export function placeOf(dir) {
+  const cwd = homeOf(dir)
   const workspaces = herdrWorkspaces()
   let devspace = null
   for (const dir of ancestorsUpTo(cwd, workspaces)) {
@@ -78,10 +80,9 @@ export function placeOf(cwd) {
   return { ...place, name }
 }
 
-function pendingInScope(root, scope) {
-  return listPending(root)
-    .filter((it) => it?.id && it.origin?.cwd && scope.some((r) => normPath(it.origin.cwd) === r || normPath(it.origin.cwd).startsWith(r + '\\')))
-    .sort((a, b) => b.createdAt - a.createdAt)
+// The stored pending items that belong inside `scope`.
+function pendingAt(root, scope) {
+  return pendingInScope(listPending(root).filter((it) => it?.id && it.origin?.cwd), scope)
 }
 
 function newPendingId(now, taken) {
@@ -142,9 +143,9 @@ export function runOps(root, sessionId, cwd, ops) {
   const place = placeOf(cwd)
   return withBoard(root, sessionId, cwd, (record) => {
     const now = Date.now()
-    const pending = pendingInScope(root, place.scope)
+    const pending = pendingAt(root, place.scope)
     const taken = new Set(listPending(root).map((it) => it.id))
-    const origin = { sessionId, cwd: record.cwd, name: selfName(root, record) }
+    const origin = { sessionId, cwd: record.cwd, home: homeOf(record.cwd), name: selfName(root, record) }
     const result = applyOps(record, ops, now, { pending, origin, makeId: () => newPendingId(now, taken) })
     if (result.error) return { error: result.error, skipWrite: true }
     Object.assign(record, result.board)
@@ -207,7 +208,7 @@ export function view(root, cwd, terminal) {
     now,
     scope: { level: place.level, name: place.name },
     current: current ? { ...current, name: sessions.find((s) => s.id === current.sessionId)?.name ?? current.goal } : null,
-    pending: pendingInScope(root, place.scope).map((it) => ({
+    pending: pendingAt(root, place.scope).map((it) => ({
       ...it,
       isOpen: running.has(it.origin.sessionId),
       terminal: running.has(it.origin.sessionId) ? records.find((r) => r.sessionId === it.origin.sessionId)?.terminal ?? null : null,

@@ -197,3 +197,38 @@ test('a board saved before groups loads as one group with its goal and tasks', (
   assert.deepEqual(record.groups.map((g) => g.id + ' ' + g.goal), ['G1 Old goal', 'G2 New request'])
   assert.deepEqual(record.tasks.map((t) => t.group), ['G1', 'G1'])
 })
+
+test('pending follows the place: a workspace root sees it all, a space or devspace sees itself and what is inside', async () => {
+  const { locate, pendingInScope } = await import('../lib/model.js')
+  const workspaces = [{ name: 'businet', roots: ['D:/businet'] }]
+  const item = (id, cwd, home) => ({ id, createdAt: 1, origin: { cwd, ...(home ? { home } : {}) } })
+  const items = [
+    item('root', 'D:/businet'),
+    item('dev', 'D:/businet/pulso-devspace'),
+    item('api', 'D:/businet/pulso-devspace/repos/pulso-api'),
+    item('apiSub', 'D:/businet/pulso-devspace/repos/pulso-api/src'),
+    item('web', 'D:/businet/pulso-devspace/repos/pulso-web'),
+    item('other', 'D:/businet/enmibarrio-devspace'),
+    item('tool', 'D:/businet/tools'),
+    item('moved', 'D:/businet', 'D:/businet/tools'),
+  ]
+  const seen = (cwd, devspace = null) => pendingInScope(items, locate(cwd, workspaces, devspace).scope).map((it) => it.id).sort()
+  assert.deepEqual(seen('D:/businet'), ['api', 'apiSub', 'dev', 'moved', 'other', 'root', 'tool', 'web'])
+  assert.deepEqual(seen('D:/businet/pulso-devspace', 'D:/businet/pulso-devspace'), ['api', 'apiSub', 'dev', 'web'])
+  assert.deepEqual(seen('D:/businet/pulso-devspace/repos/pulso-api/src', 'D:/businet/pulso-devspace'), ['api', 'apiSub'])
+  // A folder of the workspace that is not a devspace is a space of its own, its subfolders included.
+  assert.deepEqual(seen('D:/businet/tools'), ['moved', 'tool'])
+  assert.deepEqual(seen('D:/businet/tools/scripts'), ['moved', 'tool'])
+})
+
+test('a linked worktree belongs to its repository', async () => {
+  const { homeOf } = await import('../lib/git.js')
+  const w = world()
+  const linked = path.join(w.base, 'linked')
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'side', linked], { cwd: w.project })
+  fs.mkdirSync(path.join(linked, 'src'))
+  const same = (a, b) => assert.equal(path.resolve(a).toLowerCase(), path.resolve(b).toLowerCase())
+  same(homeOf(path.join(linked, 'src')), path.join(w.project, 'src'))
+  same(homeOf(w.project), w.project)
+  same(homeOf(w.base), w.base)
+})

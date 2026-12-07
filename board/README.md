@@ -37,9 +37,15 @@ Every write replaces a whole file (temp file, then rename) under a lock, so a re
 
 ## Scope of the pending list
 
-- In a code repo (`<devspace>/repos/<name>`): the items put off in that repo.
+Each level shows its own items and the items of everything inside it.
+
+- At a workspace root (from herdr's workspaces): the whole workspace.
 - In a devspace (a folder named `*-devspace`, or with `.claude/devspace.config.json`): the devspace and its repos.
-- Anywhere else: the whole workspace, from herdr's workspaces.
+- In a code repo (`<devspace>/repos/<name>`): the items put off in that repo.
+- In any other folder of a workspace (such as `herdr-config`): that space, the first folder under the workspace root, with its subfolders.
+
+A linked worktree counts as its repository: an item put off there belongs to the repository. An item's
+`origin.home`, when set, says where it belongs in place of the folder it was put off in.
 
 ## How Claude Code uses it
 

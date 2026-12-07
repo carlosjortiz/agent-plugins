@@ -11,6 +11,19 @@ function git(dir, args) {
   return execFileSync('git', ['-C', dir, ...READ, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })
 }
 
+// Where `dir` belongs: inside a linked worktree, the same folder in the repository's main working
+// copy, so work done in a worktree counts as the repository's. Anywhere else, `dir` itself.
+export function homeOf(dir) {
+  try {
+    const [top, common] = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).trim().split(/\r?\n/)
+    const main = path.resolve(path.dirname(common))
+    if (path.basename(common) !== '.git' || main === path.resolve(top)) return dir
+    return path.join(main, path.relative(path.resolve(top), path.resolve(dir)))
+  } catch {
+    return dir
+  }
+}
+
 // The root of the working copy that holds `dir`, or null outside git.
 export function workingCopy(dir) {
   try {
