@@ -1,6 +1,6 @@
 {
   "name": "task-board",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A pane with three boxes: this session's tasks with git changes, pending tasks left by closed sessions in the same repo, devspace or workspace, and the sessions of this folder with resume, open in tab and delete",
   "author": { "name": "krlosjortiz" },
   "license": "MIT",

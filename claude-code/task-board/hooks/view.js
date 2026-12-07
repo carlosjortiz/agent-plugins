@@ -5,7 +5,7 @@ const ICON = { pending: '○', in_progress: '◉', done: '✔', blocked: '✖' }
 const COLOR = { pending: 'inactive', in_progress: 'claude', done: 'success', blocked: 'error' }
 // Sessions use diamonds, tasks use circles, so the two never look alike.
 const SESSION_MARK = {
-  busy: { icon: '◆', color: 'claude', label: 'working' },
+  self: { icon: '◆', color: 'claude', label: 'this session' },
   open: { icon: '◈', color: 'success', label: 'open' },
   closed: { icon: '◇', color: 'inactive', label: 'closed' },
 }
@@ -68,12 +68,12 @@ export function currentBox(ui, vm, h) {
     return box(ui, 'Current session', vm.selfName, [Text({ dimColor: true, children: ['No plan yet.'] })])
   }
   const rows = [Text({ wrap: 'wrap', children: [record.goal] })]
-  record.tasks.forEach((task, i) => {
-    const key = 'c:' + i
+  record.tasks.forEach((task) => {
+    const key = 'c:' + task.id
     const open = vm.expanded.has(key)
     const active = task.status === 'in_progress'
     const time = task.startedAt !== undefined ? formatMs((task.endedAt ?? vm.now) - task.startedAt) : ''
-    rows.push(taskButton(ui, key, task, time, h.toggle(key)))
+    rows.push(taskButton(ui, key, task, [task.id, time].filter(Boolean).join(' · '), h.toggle(key)))
     const status = [active ? task.phase : null, active ? vm.activity : null, task.note].filter(Boolean)
     if (status.length) rows.push(line(ui, status.join(' · '), { color: active ? 'warning' : 'subtle' }))
     if (open && task.detail) rows.push(line(ui, task.detail, { wrap: 'wrap' }))
@@ -85,31 +85,37 @@ export function currentBox(ui, vm, h) {
   return box(ui, 'Current session', vm.selfName + ' · ' + summarize(record.tasks), rows)
 }
 
-// Box 2: tasks that other sessions left open, inside this session's scope.
+// Box 2: unfinished tasks of other sessions inside this session's scope, grouped by session, newest first.
 export function pendingBox(ui, vm, h) {
   const { Text } = ui
+  const groups = new Map()
+  for (const p of vm.pending) {
+    if (!groups.has(p.record.sessionId)) groups.set(p.record.sessionId, [])
+    groups.get(p.record.sessionId).push(p)
+  }
   const rows = []
-  for (const [n, { record, tasks }] of vm.pending.entries()) {
-    const group = []
-    group.push(ui.Box({
-      flexDirection: 'row',
-      children: [
-        Text({ color: SESSION_MARK.closed.color, children: [SESSION_MARK.closed.icon + ' '] }),
-        Text({ bold: true, wrap: 'truncate-end', children: [vm.nameOf(record.sessionId)] }),
-        Text({ dimColor: true, children: ['  ' + formatAge(vm.now - record.updatedAt)] }),
-      ],
-    }))
-    for (const task of tasks) {
-      const index = record.tasks.indexOf(task)
-      const key = 'p:' + record.sessionId + ':' + index
-      group.push(taskButton(ui, key, task, '', h.toggle(key)))
+  for (const [n, items] of [...groups.values()].entries()) {
+    const { record, isOpen, sessionName } = items[0]
+    const mark = isOpen ? SESSION_MARK.open : SESSION_MARK.closed
+    const group = [
+      ui.Box({
+        flexDirection: 'column',
+        children: [
+          ui.Box({ flexDirection: 'row', children: [Text({ color: mark.color, children: [mark.icon + ' '] }), Text({ bold: true, wrap: 'truncate-end', children: [sessionName] })] }),
+          Text({ dimColor: true, children: ['  ' + (isOpen ? 'open' : 'closed ' + formatAge(vm.now - record.updatedAt))] }),
+        ],
+      }),
+    ]
+    for (const p of items) {
+      const key = 'p:' + p.ref
+      group.push(taskButton(ui, key, p.task, p.task.id, h.toggle(key)))
       if (!vm.expanded.has(key)) continue
-      if (task.detail) group.push(line(ui, task.detail, { wrap: 'wrap' }))
+      if (p.task.detail) group.push(line(ui, p.task.detail, { wrap: 'wrap' }))
       if (record.cwd !== vm.cwd) group.push(line(ui, record.cwd, { dimColor: true, wrap: 'truncate-start' }))
       group.push(actions(ui, [
-        ['p-work:' + record.sessionId + ':' + index, 'Work on it here', h.workHere(record, task)],
-        ['p-open:' + record.sessionId + ':' + index, 'Open its session', h.openSession(record.sessionId, record.cwd)],
-        ['p-dismiss:' + record.sessionId + ':' + index, 'Dismiss', h.dismiss(record.sessionId, task.title)],
+        ['p-work:' + p.ref, 'Work on it here', h.workHere(p.ref)],
+        ['p-open:' + p.ref, 'Open its session', h.openSession(record.sessionId, record.cwd)],
+        ['p-dismiss:' + p.ref, 'Dismiss', h.dismiss(p.ref)],
       ]))
     }
     rows.push(ui.Box({ flexDirection: 'column', marginTop: n === 0 ? 0 : 1, children: group }))
@@ -127,8 +133,8 @@ export function sessionsBox(ui, vm, h) {
     const key = 's:' + s.id
     const open = vm.expanded.has(key)
     const isSelf = s.id === vm.sessionId
-    const mark = SESSION_MARK[s.running?.status === 'busy' ? 'busy' : s.running || isSelf ? 'open' : 'closed']
-    const state = isSelf ? 'this session' : s.running ? mark.label : 'closed ' + formatAge(vm.now - s.mtimeMs)
+    const mark = SESSION_MARK[isSelf ? 'self' : s.running ? 'open' : 'closed']
+    const state = isSelf || s.running ? mark.label : 'closed ' + formatAge(vm.now - s.mtimeMs)
     const tasks = s.record?.tasks?.length ? summarize(s.record.tasks) + ' tasks · ' : ''
     const group = [
       Button({

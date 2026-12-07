@@ -22,24 +22,22 @@ const PANE = {
   requestId: 'task-board',
   surface: 'terminal',
   viewport: { columns: 200, rows: 50, isFullscreen: true },
-  props: { title: 'Tasks', isFocused: true, bodyColumns: 30, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {} },
+  props: { title: 'Tasks', isFocused: true, bodyColumns: 30, placement: 'dock', scroll: { offset: 0, bodyRows: 80 }, view: {} },
 } as const
 
-const PLAN = {
-  goal: 'Build the task-board mod',
-  tasks: [
-    { title: 'Read the mods docs', status: 'done', detail: 'Mods can draw a pane and a band.' },
-    { title: 'Write register.js', status: 'in_progress', phase: 'coding' },
-    { title: 'Write tests', status: 'pending' },
-  ],
-}
+// The plan as Claude builds it now: small operations, not a whole list.
+const PLAN = [
+  { op: 'goal', goal: 'Build the task-board mod' },
+  { op: 'add', title: 'Read the mods docs', status: 'done', detail: 'Mods can draw a pane and a band.' },
+  { op: 'add', title: 'Write register.js', status: 'in_progress', phase: 'coding' },
+  { op: 'add', title: 'Write tests' },
+]
 
 const key = (p: string) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
 
 // A fake disk: path → { text, mtimeMs }. Folders are the prefixes of the paths.
 function fakeDisk(files: Record<string, { text: string; mtimeMs?: number }>) {
-  const disk = new Map(Object.entries(files).map(([p, f]) => [key(p), { text: f.text, mtimeMs: f.mtimeMs ?? NOW, name: p.split('\\').pop()! }]))
-  return disk
+  return new Map(Object.entries(files).map(([p, f]) => [key(p), { text: f.text, mtimeMs: f.mtimeMs ?? NOW, name: p.split('\\').pop()! }]))
 }
 
 type Opts = { cwd?: string; id?: string; disk?: Map<string, any>; saved?: Map<string, any>; diffs?: any[][]; env?: Record<string, string> }
@@ -131,9 +129,10 @@ async function start($: any) {
 const HERDR = HOME + '\\.config\\herdr-app\\shared.json'
 const HERDR_FILE = { text: JSON.stringify({ workspaces: [{ name: 'bussinet', roots: ['d:\\businet'] }, { name: 'personal', roots: ['d:\\personal'] }] }) }
 const transcripts = (cwd: string) => CLAUDE + '\\projects\\' + cwd.replace(/[^a-zA-Z0-9]/g, '-')
+const runningFile = (pid: number, sessionId: string, cwd: string) => ({ [CLAUDE + '\\sessions\\' + pid + '.json']: { text: JSON.stringify({ pid, sessionId, cwd, name: 'n', status: 'idle' }) } })
 
 function record(sessionId: string, cwd: string, tasks: any[], goal = 'Old goal', updatedAt = NOW - DAY) {
-  return { sessionId, cwd, name: null, updatedAt, goal, tasks: tasks.map((t) => ({ ops: [], ...t })) }
+  return { sessionId, cwd, name: null, updatedAt, goal, nextId: tasks.length + 1, tasks: tasks.map((t, i) => ({ id: 'T' + (i + 1), ops: [], ...t })) }
 }
 
 test('the pane opens at start at 15% with a transparent background', async ($, on) => {
@@ -144,16 +143,37 @@ test('the pane opens at start at 15% with a transparent background', async ($, o
   expect(calls.opened[0]).toEqual({ id: 'task-board', title: 'Tasks', backgroundColor: 'transparent', columns: 30 })
 })
 
-test('the current session box lists the plan and the live activity', async ($, on) => {
+test('the tool answers each operation and the board with ids', async ($, on) => {
   stubSession(on)
   await start($)
-  const answer = await $.tool.call({ tool: TOOL, ...PLAN })
-  expect(answer.result).toBe('Board updated: 1/3 done.')
+  const answer = await $.tool.call({ tool: TOOL, ops: PLAN })
+  expect(answer.result.split('\n')).toEqual([
+    'goal set', 'added T1', 'added T2', 'added T3', '',
+    'Goal: Build the task-board mod', 'T1 ✔ Read the mods docs', 'T2 ◉ Write register.js [coding]', 'T3 ○ Write tests',
+  ])
+  const next = await $.tool.call({ tool: TOOL, ops: [{ op: 'update', id: 'T2', status: 'done' }, { op: 'update', id: 'T3', status: 'in_progress', phase: 'testing' }] })
+  expect(next.result).toContain('T3 ◉ Write tests [testing]')
+})
+
+test('a bad operation changes nothing and says why', async ($, on) => {
+  const { saved } = stubSession(on)
+  await start($)
+  await $.tool.call({ tool: TOOL, ops: PLAN })
+  const before = JSON.stringify(saved.get('board:self'))
+  const answer = await $.tool.call({ tool: TOOL, ops: [{ op: 'update', id: 'T1', status: 'pending' }, { op: 'remove', id: 'T7' }] })
+  expect(answer.result).toBe('Nothing changed. op 2 (remove): no task T7.')
+  expect(JSON.stringify(saved.get('board:self'))).toBe(before)
+})
+
+test('the current session box lists the plan with ids and the live activity', async ($, on) => {
+  stubSession(on)
+  await start($)
+  await $.tool.call({ tool: TOOL, ops: PLAN })
   await $.tool.call({ tool: 'Read', file_path: REPO + '\\docs\\api.md' })
 
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'Current session' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'Write tests' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  T3' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '  coding · reading api.md' })).toBeDefined()
 })
 
@@ -165,15 +185,15 @@ test('a finished task shows the git changes made while it ran', async ($, on) =>
   ]
   stubSession(on, { diffs: [before, after] })
   await start($)
-  await $.tool.call({ tool: TOOL, goal: 'g', tasks: [{ title: 'Code it', status: 'in_progress' }] })
-  await $.tool.call({ tool: TOOL, goal: 'g', tasks: [{ title: 'Code it', status: 'done' }] })
+  await $.tool.call({ tool: TOOL, ops: [{ op: 'add', title: 'Code it', status: 'in_progress' }] })
+  await $.tool.call({ tool: TOOL, ops: [{ op: 'update', id: 'T1', status: 'done' }] })
 
   const pane = await $.ui.mount(PANE)
-  await pane.press({ key: 'c:0' })
+  await pane.press({ key: 'c:T1' })
   expect(await pane.find({ type: 'Text', text: '  1 modified · 1 added · +30 −4' })).toBeDefined()
 })
 
-test('the pending box shows tasks closed sessions left in this repo', async ($, on) => {
+test('the pending box shows other sessions\' open tasks in this repo, and Work on it here takes one', async ($, on) => {
   const saved = new Map<string, any>([
     ['board:old', record('old', REPO, [{ title: 'Add the endpoint', status: 'pending', detail: 'POST /orders' }, { title: 'Finished', status: 'done' }])],
     ['board:elsewhere', record('elsewhere', DEVSPACE + '\\repos\\web', [{ title: 'Other repo task', status: 'pending' }])],
@@ -187,35 +207,63 @@ test('the pending box shows tasks closed sessions left in this repo', async ($, 
   expect(await pane.find({ type: 'Text', text: 'Finished' })).toBeUndefined()
   expect(await pane.find({ type: 'Text', text: 'Other repo task' })).toBeUndefined()
 
-  await pane.press({ key: 'p:old:0' })
-  await pane.press({ key: 'p-work:old:0' })
-  expect(calls.filled[0]).toContain('Add the endpoint. POST /orders')
-  await pane.press({ key: 'p-dismiss:old:0' })
-  expect(await pane.find({ type: 'Text', text: 'Add the endpoint' })).toBeUndefined()
+  await pane.press({ key: 'p:old:T1' })
+  await pane.press({ key: 'p-work:old:T1' })
+  expect(calls.filled[0]).toBe('Work on task T1 of the board: Add the endpoint. POST /orders')
+  expect(saved.get('board:self').tasks[0].title).toBe('Add the endpoint')
+  expect(await pane.find({ type: 'Text', text: 'Add the endpoint' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Nothing left open.' })).toBeDefined()
 })
 
-test('from a devspace, the pending box also shows its repos', async ($, on) => {
+test('the pending box also shows open sessions, marked as open', async ($, on) => {
+  const saved = new Map<string, any>([['board:busy', record('busy', REPO, [{ title: 'Being done now', status: 'in_progress' }])]])
+  stubSession(on, { saved, disk: fakeDisk({ ...runningFile(123, 'busy', REPO) }) })
+  await start($)
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: 'Being done now' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  open' })).toBeDefined()
+})
+
+test('from a devspace, the pending box also shows its repos, and the tool lists them by ref', async ($, on) => {
   const saved = new Map<string, any>([['board:old', record('old', DEVSPACE + '\\repos\\web', [{ title: 'Other repo task', status: 'pending' }])]])
   stubSession(on, { saved, cwd: DEVSPACE, disk: fakeDisk({ [HERDR]: HERDR_FILE }) })
   await start($)
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'devspace pulso-devspace and its repos' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: 'Other repo task' })).toBeDefined()
+
+  const answer = await $.tool.call({ tool: TOOL, ops: [{ op: 'list', scope: 'pending' }] })
+  expect(answer.result.split('\n')[0]).toBe('old:T1 ○ Other repo task (Old goal, closed)')
 })
 
-test('a running session is not pending work', async ($, on) => {
-  const saved = new Map<string, any>([['board:busy', record('busy', REPO, [{ title: 'Being done now', status: 'in_progress' }])]])
-  const disk = fakeDisk({ [CLAUDE + '\\sessions\\123.json']: { text: JSON.stringify({ pid: 123, sessionId: 'busy', cwd: REPO, name: 'busy one', status: 'busy' }) } })
-  stubSession(on, { saved, disk })
-  await start($)
-  const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'Being done now' })).toBeUndefined()
-})
-
-test('the sessions box lists this folder\'s sessions with their titles', async ($, on) => {
+test('the sessions box puts this session first, then the rest by name, with diamond marks', async ($, on) => {
   const dir = transcripts(REPO)
   const disk = fakeDisk({
-    [dir + '\\self.jsonl']: { text: '{"type":"ai-title","aiTitle":"This work"}\n', mtimeMs: NOW },
+    [dir + '\\self.jsonl']: { text: '{"type":"ai-title","aiTitle":"Zeta work"}\n', mtimeMs: NOW - 9 * DAY },
+    [dir + '\\b.jsonl']: { text: '{"type":"ai-title","aiTitle":"beta"}\n', mtimeMs: NOW },
+    [dir + '\\a.jsonl']: { text: '{"type":"custom-title","customTitle":"Alpha"}\n', mtimeMs: NOW - 2 * DAY },
+    [dir + '\\o.jsonl']: { text: '{"type":"ai-title","aiTitle":"Open one"}\n', mtimeMs: NOW - 5 * DAY },
+    ...runningFile(7, 'o', REPO),
+  })
+  stubSession(on, { disk })
+  await start($)
+
+  const pane = await $.ui.mount(PANE)
+  const drawn = JSON.stringify(await pane.drawn())
+  const order = ['Zeta work', 'Alpha', 'beta', 'Open one'].map((n) => drawn.indexOf('"' + n + '"'))
+  expect(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1]))).toBe(true)
+  expect(await pane.find({ type: 'Text', text: '  this session' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  open' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  closed 2d ago' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '◆ ' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '◈ ' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '◇ ' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /●|○/ })).toBeUndefined()
+})
+
+test('a closed session can be resumed, opened in a tab, or deleted', async ($, on) => {
+  const dir = transcripts(REPO)
+  const disk = fakeDisk({
     [dir + '\\old.jsonl']: { text: '{"type":"user"}\n{"type":"custom-title","customTitle":"Backup de MongoDB"}\n', mtimeMs: NOW - 2 * DAY },
     [dir + '\\old\\subagents\\a.jsonl']: { text: '{}' },
   })
@@ -223,14 +271,6 @@ test('the sessions box lists this folder\'s sessions with their titles', async (
   await start($)
 
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'Backup de MongoDB' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '  closed 2d ago' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '  this session' })).toBeDefined()
-  // Sessions use diamonds, so they never look like the task circles.
-  expect(await pane.find({ type: 'Text', text: '◈ ' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '◇ ' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /●|○/ })).toBeUndefined()
-
   await pane.press({ key: 's:old' })
   await pane.press({ key: 'resume:old' })
   expect(calls.loaded).toEqual(['old'])
@@ -256,30 +296,18 @@ test('in herdr, Open in new tab asks herdr for a tab that resumes the session', 
   expect(calls.runs[0]).toEqual(['herdr-app', 'do', 'tab.new', '--name', 'Old work', '--folder', REPO, '--argv', '["claude","--resume","old"]'])
 })
 
-test('a board sent twice gives the same record', async ($, on) => {
-  const { saved } = stubSession(on)
+test('a board saved by version 0.4 gets ids when it loads', async ($, on) => {
+  const saved = new Map<string, any>([['board:self', { sessionId: 'self', cwd: REPO, updatedAt: NOW, goal: 'g', tasks: [{ title: 'Old style', status: 'pending', ops: [] }] }]])
+  stubSession(on, { saved })
   await start($)
-  await $.tool.call({ tool: TOOL, ...PLAN })
-  const first = JSON.stringify(saved.get('board:self'))
-  await $.tool.call({ tool: TOOL, ...PLAN })
-  expect(JSON.stringify(saved.get('board:self'))).toBe(first)
-  expect(saved.get('board:self').cwd).toBe(REPO)
-})
-
-test('a bad board is refused and the old board stays', async ($, on) => {
-  stubSession(on)
-  await start($)
-  await $.tool.call({ tool: TOOL, ...PLAN })
-  const answer = await $.tool.call({ tool: TOOL, goal: 'x', tasks: [{ title: 'Bad', status: 'started' }] })
-  expect(answer.result).toBe('Board not changed: status must be one of pending, in_progress, done, blocked.')
-  const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'Write register.js' })).toBeDefined()
+  const answer = await $.tool.call({ tool: TOOL, ops: [{ op: 'update', id: 'T1', status: 'done' }] })
+  expect(answer.result).toContain('T1 ✔ Old style')
 })
 
 test('the band shows the current task in one line and opens the pane', async ($, on) => {
   const { calls } = stubSession(on)
   await start($)
-  await $.tool.call({ tool: TOOL, ...PLAN })
+  await $.tool.call({ tool: TOOL, ops: PLAN })
   await $.tool.call({ tool: 'Grep', pattern: 'ui.open' })
   const band = await $.ui.mount(BAND)
   expect(await band.find({ type: 'Text', text: ' coding · searching ui.open' })).toBeDefined()

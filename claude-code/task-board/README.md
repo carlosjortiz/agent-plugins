@@ -27,16 +27,32 @@ A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a
 
 ## The three boxes
 
-- **Current session**: this session's plan. Claude sends it through the `board` tool (`mcp__task-board__board`). Press a task to see its detail, its git changes (files modified, files added, lines `+`/`−` since the task started) and its tool calls.
-- **Pending**: tasks that closed sessions left `pending`, `in_progress` or `blocked`. Which sessions count depends on where this session runs:
+- **Current session**: this session's plan, each task with its id (`T1`, `T2`...). Press a task to see its detail, its git changes (files modified, files added, lines `+`/`−` since the task started) and its tool calls.
+- **Pending**: unfinished tasks (`pending`, `in_progress` or `blocked`) of the other sessions, open (`◈`) or closed (`◇`). Which sessions count depends on where this session runs:
   - in a code repo (`<devspace>/repos/<name>`): that repo only;
   - in a devspace (a folder named `*-devspace`, or with `.claude/devspace.config.json`): the devspace and its repos;
   - anywhere else: the whole workspace, from herdr's workspaces (`~/.config/herdr-app/shared.json`).
 
-  A pending task has three actions. **Work on it here** writes it into the prompt. **Open its session** resumes that session. **Dismiss** hides the task.
-- **Sessions here**: every session opened from this exact folder, newest first. Each session is a two-line card with a blank row between cards: its name, then its progress and state. Diamonds mark the state, so sessions never look like the task circles: `◆` working, `◈` open, `◇` closed. A closed session has three actions. **Resume here** loads it in this view. **Open in new tab** opens a herdr tab (or a Windows Terminal tab outside herdr) that runs `claude --resume <id>`. **Delete** removes its transcript, after you confirm.
+  A pending task has three actions. **Work on it here** copies it into this board, hides it from Pending and writes it into the prompt. **Open its session** resumes that session. **Dismiss** hides the task.
+- **Sessions here**: every session opened from this exact folder. This session is always first, and the others follow by name, so the list never jumps. Each session is a two-line card with a blank row between cards: its name, then its progress and state. Diamonds mark the state, so sessions never look like the task circles: `◆` this session, `◈` open, `◇` closed. A closed session has three actions. **Resume here** loads it in this view. **Open in new tab** opens a herdr tab (or a Windows Terminal tab outside herdr) that runs `claude --resume <id>`. **Delete** removes its transcript, after you confirm.
 
 One line above the prompt shows the current task, its phase and what Claude runs now. Press it, or type `/board`, to open the pane with the keyboard.
+
+## The `board` tool
+
+Claude changes the board with small operations, like a CLI, and never rewrites the whole list. One call can hold several operations. One bad operation cancels the whole call, and the answer says which one and why.
+
+| Operation | Fields | What it does |
+| --- | --- | --- |
+| `add` | `title`, `status?`, `phase?`, `detail?`, `before?` | Adds a task and answers its id. A title that is already open answers the existing id, so a retry adds nothing. |
+| `update` | `id`, `status?`, `phase?`, `detail?`, `note?`, `title?` | Changes only the fields sent. |
+| `remove` | `id` | Removes a task. Ids are never reused. |
+| `goal` | `goal` | Sets the one-line goal. |
+| `list` | `scope`: `mine` or `pending` | Lists this board, or the pending tasks of other sessions with refs like `a1b2c3d4:T2`. |
+| `take` | `id` (a ref) | Copies a pending task into this board and hides it from Pending. |
+| `dismiss` | `id` (a ref) | Hides a pending task. |
+
+Every answer ends with the board, so Claude always knows the ids.
 
 ## Keys
 

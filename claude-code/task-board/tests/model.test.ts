@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { gitDelta, locate, mergeTasks, parseTitles, pendingTasks, projectDirName, sessionName, snapshotOf } from '../hooks/model.js'
+import { applyOps, formatBoard, gitDelta, locate, normalizeBoard, parseTitles, pendingTasks, projectDirName, sessionName, snapshotOf } from '../hooks/model.js'
 
 const WORKSPACES = [
   { name: 'personal', roots: ['d:\\personal'] },
@@ -60,25 +60,61 @@ test('a git delta counts only what changed since the snapshot', () => {
   expect(gitDelta(snap, now)).toEqual({ modified: 2, added: 1, plus: 13, minus: 4 })
 })
 
-test('pending tasks come from closed sessions inside the scope, and dismissed ones are gone', () => {
+test('pending tasks come from other sessions in the scope, open or closed, and dismissed ones are gone', () => {
   const rec = (sessionId: string, cwd: string, tasks: any[], updatedAt = 1) => ({ sessionId, cwd, updatedAt, goal: 'g', tasks })
   const records = [
-    rec('closed', 'D:\\businet\\pulso-devspace\\repos\\api', [{ title: 'Left', status: 'pending' }, { title: 'Done', status: 'done' }, { title: 'Gone', status: 'pending' }]),
-    rec('open', 'D:\\businet\\pulso-devspace', [{ title: 'Still running', status: 'in_progress' }]),
-    rec('outside', 'D:\\personal', [{ title: 'Other workspace', status: 'pending' }]),
+    rec('closed01', 'D:/businet/pulso-devspace/repos/api', [{ id: 'T1', title: 'Left', status: 'pending' }, { id: 'T2', title: 'Done', status: 'done' }, { id: 'T3', title: 'Gone', status: 'pending' }]),
+    rec('open0001', 'D:/businet/pulso-devspace', [{ id: 'T1', title: 'Still running', status: 'in_progress' }], 2),
+    rec('outside1', 'D:/personal', [{ id: 'T1', title: 'Other workspace', status: 'pending' }]),
   ]
-  const out = pendingTasks(records, ['d:\\businet\\pulso-devspace'], 'me', new Set(['open']), new Set(['closed|Gone']))
-  expect(out).toHaveLength(1)
-  expect(out[0].tasks.map((t: any) => t.title)).toEqual(['Left'])
+  const out = pendingTasks(records, ['d:/businet/pulso-devspace'], 'me', new Set(['closed01:T3']))
+  expect(out.map((g: any) => g.tasks.map((t: any) => t.title))).toEqual([['Still running'], ['Left']])
 })
 
-test('a resent board keeps ops, times and git data by title', () => {
-  const prev = mergeTasks([], [{ title: 'A', status: 'in_progress' }], 100)
-  prev[0].ops = [{ label: 'x', ok: true, ms: 1 }]
-  prev[0].git = { snaps: {} }
-  const next = mergeTasks(prev, [{ title: 'A', status: 'done' }], 500)
-  expect(next[0].startedAt).toBe(100)
-  expect(next[0].endedAt).toBe(500)
-  expect(next[0].ops).toHaveLength(1)
-  expect(next[0].git).toEqual({ snaps: {} })
+test('add, update and remove work by id, and ids are never reused', () => {
+  let r: any = applyOps({}, [{ op: 'goal', goal: 'Ship it' }, { op: 'add', title: 'Build' }, { op: 'add', title: 'Test' }], 10)
+  expect(r.lines).toEqual(['goal set', 'added T1', 'added T2'])
+  r = applyOps(r.board, [{ op: 'remove', id: 'T2' }, { op: 'add', title: 'Test again', before: 'T1' }], 20)
+  expect(r.board.tasks.map((t: any) => t.id + ' ' + t.title)).toEqual(['T3 Test again', 'T1 Build'])
+  expect(formatBoard(r.board).split(String.fromCharCode(10))).toEqual(['Goal: Ship it', 'T3 ○ Test again', 'T1 ○ Build'])
+})
+
+test('status changes set the times and report which tasks started and finished', () => {
+  let r: any = applyOps({}, [{ op: 'add', title: 'Build', status: 'in_progress', phase: 'coding' }], 100)
+  expect(r.started.map((t: any) => t.id)).toEqual(['T1'])
+  expect(r.board.tasks[0].startedAt).toBe(100)
+  r = applyOps(r.board, [{ op: 'update', id: 't1', status: 'done', detail: 'It builds.' }], 500)
+  expect(r.finished.map((t: any) => t.id)).toEqual(['T1'])
+  expect(r.board.tasks[0]).toEqual({ id: 'T1', title: 'Build', status: 'done', phase: 'coding', detail: 'It builds.', ops: [], startedAt: 100, endedAt: 500 })
+})
+
+test('one bad operation changes nothing', () => {
+  const before = applyOps({}, [{ op: 'add', title: 'Build' }], 1).board
+  const r: any = applyOps(before, [{ op: 'update', id: 'T1', status: 'done' }, { op: 'update', id: 'T9', status: 'done' }], 2)
+  expect(r.error).toBe('op 2 (update): no task T9')
+  expect(before.tasks[0].status).toBe('pending')
+})
+
+test('adding a title that is already open answers its id, so a retry adds nothing', () => {
+  const first: any = applyOps({}, [{ op: 'add', title: 'Build' }], 1)
+  const again: any = applyOps(first.board, [{ op: 'add', title: 'Build' }], 2)
+  expect(again.lines).toEqual(['T1 already exists'])
+  expect(again.board.tasks).toHaveLength(1)
+})
+
+test('old boards without ids get them', () => {
+  const b = normalizeBoard({ goal: 'g', tasks: [{ title: 'A', status: 'done' }, { title: 'B', status: 'pending' }] })
+  expect(b.tasks.map((t: any) => t.id)).toEqual(['T1', 'T2'])
+  expect(b.nextId).toBe(3)
+})
+
+test('take copies a pending task here and dismisses it there', () => {
+  const pending = [{ ref: 'abcd1234:T2', task: { id: 'T2', title: 'Add the endpoint', status: 'pending', detail: 'POST /orders' }, sessionName: 'Old work', isOpen: false }]
+  const list: any = applyOps({}, [{ op: 'list', scope: 'pending' }], 1, pending)
+  expect(list.lines).toEqual(['abcd1234:T2 ○ Add the endpoint (Old work, closed)'])
+  expect(list.changed).toBe(false)
+  const r: any = applyOps({}, [{ op: 'take', id: 'abcd1234:T2' }], 1, pending)
+  expect(r.lines).toEqual(['took abcd1234:T2 as T1'])
+  expect(r.board.tasks[0]).toEqual({ id: 'T1', title: 'Add the endpoint', status: 'pending', ops: [], detail: 'POST /orders', note: 'from Old work' })
+  expect(r.dismissed).toEqual(['abcd1234:T2'])
 })
