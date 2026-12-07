@@ -13,8 +13,8 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 
 | Command | What it does |
 | --- | --- |
-| `board goal "<text>"` | Sets the one-line goal. |
-| `board add "<title>" [--status s] [--phase p] [--detail d] [--before T2]` | Adds a step and prints its id (`T1`, `T2`...). A title that is already open answers its id, so a retry adds nothing. |
+| `board goal "<text>" [--same]` | Each goal is a group of steps, one per request. A new goal opens a new group once the current one has steps; `--same` only renames the current group. The Tasks tab shows each group as a foldable section, newest first. |
+| `board add "<title>" [--status s] [--phase p] [--detail d] [--before T2] [--group G1]` | Adds a step to the current group (or to `--group`) and prints its id (`T1`, `T2`...). A title that is already open answers its id, so a retry adds nothing. |
 | `board update T2 [--status s] [--phase p] [--detail d] [--note n] [--title t]` | Changes only the fields given. |
 | `board start T2 [--phase p]`, `board done T2 [--detail d]`, `board block T2 --note n` | Shortcuts for the usual status changes. |
 | `board remove T2`, `board list` | Removes a step. Prints the board. Ids are never reused. |

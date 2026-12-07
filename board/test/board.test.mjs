@@ -169,3 +169,31 @@ test('sessions come in this order: this one, the other open ones, then the close
   const v = JSON.parse(board(w, ['view', '--cwd', w.project, '--terminal', 't1']).out)
   assert.deepEqual(v.sessions.map((s) => s.name), ['Me', 'Open old', 'Closed new', 'Closed old'])
 })
+
+test('a new goal opens a new group once the current one has tasks, and --same renames it', () => {
+  const w = world()
+  board(w, ['goal', 'First request'])
+  assert.match(board(w, ['goal', 'First request, renamed']).out, /goal set on G1/)
+  board(w, ['add', 'Step A'])
+  assert.match(board(w, ['goal', 'Second', 'request']).out, /new group G2/)
+  board(w, ['add', 'Step B'])
+  board(w, ['goal', 'Second request, better', '--same'])
+  board(w, ['add', 'Step A2', '--group', 'G1'])
+  const out = board(w, ['list']).out
+  assert.match(out, /G1 First request, renamed — 0\/2 done\nG2 Goal: Second request, better\nT2 ○ Step B/)
+  const record = read(path.join(w.store, 'boards', 's1.json'))
+  assert.deepEqual(record.groups.map((g) => g.goal), ['First request, renamed', 'Second request, better'])
+  assert.deepEqual(record.tasks.map((t) => t.id + t.group), ['T1G1', 'T2G2', 'T3G1'])
+  assert.equal(record.goal, 'Second request, better')
+  assert.equal(board(w, ['add', 'x', '--group', 'G9']).code, 1)
+})
+
+test('a board saved before groups loads as one group with its goal and tasks', () => {
+  const w = world()
+  fs.mkdirSync(path.join(w.store, 'boards'), { recursive: true })
+  fs.writeFileSync(path.join(w.store, 'boards', 's1.json'), JSON.stringify({ sessionId: 's1', cwd: w.project, goal: 'Old goal', nextId: 3, tasks: [{ id: 'T1', title: 'A', status: 'done' }, { id: 'T2', title: 'B', status: 'pending' }] }))
+  assert.match(board(w, ['goal', 'New request']).out, /new group G2/)
+  const record = read(path.join(w.store, 'boards', 's1.json'))
+  assert.deepEqual(record.groups.map((g) => g.id + ' ' + g.goal), ['G1 Old goal', 'G2 New request'])
+  assert.deepEqual(record.tasks.map((t) => t.group), ['G1', 'G1'])
+})

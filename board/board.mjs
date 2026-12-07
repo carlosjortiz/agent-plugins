@@ -2,8 +2,8 @@
 // board: a task board for coding agents, kept as plain files in ~/.agent-board and shown by the herdr "Tasks" panel.
 //
 // Usage (the session comes from $CLAUDE_CODE_SESSION_ID, or --session <id>):
-//   board goal "<text>"
-//   board add "<title>" [--status s] [--phase p] [--detail d] [--before T2]
+//   board goal "<text>" [--same]      a new goal opens a new group; --same renames the current one
+//   board add "<title>" [--status s] [--phase p] [--detail d] [--before T2] [--group G1]
 //   board update T2 [--status s] [--phase p] [--detail d] [--note n] [--title t]
 //   board start T2 [--phase p]      board done T2 [--detail d]
 //   board block T2 --note "<what decision or thing it waits for>"      board fail T2 --note "<why it failed>"
@@ -227,13 +227,13 @@ const SHORTCUTS = {
   block: (id, f) => ({ op: 'update', id, status: 'blocked', ...(f.note ? { note: f.note } : {}) }),
   fail: (id, f) => ({ op: 'update', id, status: 'failed', ...(f.note ? { note: f.note } : {}), ...(f.detail ? { detail: f.detail } : {}) }),
 }
-const FIELDS = ['status', 'phase', 'detail', 'note', 'title', 'before']
+const FIELDS = ['status', 'phase', 'detail', 'note', 'title', 'before', 'group']
 const pick = (flags) => Object.fromEntries(FIELDS.filter((k) => typeof flags[k] === 'string').map((k) => [k, flags[k]]))
 
 function opsFor(command, positional, flags) {
   const [first] = positional
   switch (command) {
-    case 'goal': return [{ op: 'goal', goal: positional.join(' ') }]
+    case 'goal': return [{ op: 'goal', goal: positional.join(' '), ...(flags.same ? { same: true } : {}) }]
     case 'add': return [{ op: 'add', ...pick(flags), title: first }]
     case 'update': return [{ op: 'update', id: first, ...pick(flags) }]
     case 'start': case 'done': case 'block': case 'fail': return [SHORTCUTS[command](first, flags)]
