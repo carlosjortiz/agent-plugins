@@ -190,8 +190,10 @@ async function loadHere($) {
     const id = entry.name.slice(0, -'.jsonl'.length)
     if (budget > 0) budget -= await scanTitles($, id, dir + '\\' + entry.name, entry.size, budget)
     const found = titles.get(id)?.found
-    // A `claude -p` run is not a session to come back to, so the list leaves it out.
-    if (found?.entrypoint === 'sdk-cli' && id !== self.sessionId) continue
+    // Not sessions to come back to, so the list leaves them out: a `claude -p` run, and a session nobody
+    // wrote in, such as the empty one Claude Code opens before `/resume` switches to the chosen conversation.
+    const isOther = id !== self.sessionId && !running.has(id)
+    if (isOther && (found?.entrypoint === 'sdk-cli' || !found?.hasPrompt)) continue
     list.push({ id, startedAt: found?.startedAt ?? entry.mtimeMs, mtimeMs: entry.mtimeMs, running: running.get(id) ?? null, record: byId.get(id) ?? null, name: sessionName(found, running.get(id), byId.get(id), id) })
   }
   const rank = (s) => (s.id === self.sessionId ? 0 : 1)

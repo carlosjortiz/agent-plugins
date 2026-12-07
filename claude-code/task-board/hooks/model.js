@@ -326,6 +326,7 @@ export function parseTitles(text, prev = {}) {
     if (line.includes('"type":"custom-title"')) out.custom = field(line, 'customTitle') ?? out.custom
     else if (line.includes('"type":"ai-title"')) out.ai = field(line, 'aiTitle') ?? out.ai
     else if (line.includes('"type":"last-prompt"')) out.prompt = field(line, 'lastPrompt') ?? out.prompt
+    else if (line.includes('"type":"user"')) out.hasPrompt = true
   }
   return out
 }

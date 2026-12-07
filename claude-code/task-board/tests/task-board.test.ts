@@ -269,7 +269,7 @@ test('an empty Pending shows one text, and no field', async ($, on) => {
 
 test('the sessions box puts this session first, then the newest, and hides claude -p runs', async ($, on) => {
   const dir = transcripts(REPO)
-  const at = (iso: string, rest: string) => '{"type":"mode","timestamp":"' + iso + '","entrypoint":"cli"}\n' + rest + '\n'
+  const at = (iso: string, rest: string) => '{"type":"mode","timestamp":"' + iso + '","entrypoint":"cli"}\n{"type":"user"}\n' + rest + '\n'
   const disk = fakeDisk({
     [dir + '\\self.jsonl']: { text: at('2026-01-01T00:00:00Z', '{"type":"ai-title","aiTitle":"Zeta work"}'), mtimeMs: NOW },
     [dir + '\\b.jsonl']: { text: at('2026-03-01T00:00:00Z', '{"type":"ai-title","aiTitle":"beta"}'), mtimeMs: NOW - 9 * DAY },
@@ -308,7 +308,7 @@ test('the boxes take 30%, 30% and 40% of the pane, with the title in the top bor
 test('the wheel scrolls only the box under the pointer', async ($, on) => {
   const dir = transcripts(REPO)
   const files: Record<string, { text: string; mtimeMs?: number }> = {}
-  for (let i = 0; i < 12; i++) files[dir + '\\s' + i + '.jsonl'] = { text: '{"type":"mode","timestamp":"2026-01-' + String(10 + i) + 'T00:00:00Z","entrypoint":"cli"}\n{"type":"ai-title","aiTitle":"Session ' + i + '"}\n' }
+  for (let i = 0; i < 12; i++) files[dir + '\\s' + i + '.jsonl'] = { text: '{"type":"mode","timestamp":"2026-01-' + String(10 + i) + 'T00:00:00Z","entrypoint":"cli"}\n{"type":"user"}\n{"type":"ai-title","aiTitle":"Session ' + i + '"}\n' }
   stubSession(on, { disk: fakeDisk(files) })
   await start($)
   const small = { ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 30 } } }
@@ -349,7 +349,7 @@ test('a closed session can be resumed, opened in a tab, or deleted', async ($, o
 
 test('in herdr, Open in new tab asks herdr for a tab that resumes the session', async ($, on) => {
   const dir = transcripts(REPO)
-  const disk = fakeDisk({ [dir + '\\old.jsonl']: { text: '{"type":"ai-title","aiTitle":"Old work"}\n' } })
+  const disk = fakeDisk({ [dir + '\\old.jsonl']: { text: '{"type":"user"}\n{"type":"ai-title","aiTitle":"Old work"}\n' } })
   const { calls } = stubSession(on, { disk, env: { USERPROFILE: HOME, TERM_PROGRAM: 'herdr' } })
   await start($)
   const pane = await $.ui.mount(PANE)
@@ -397,4 +397,18 @@ test('after /clear or /resume the board follows the new session id, without the 
   await $.tool.call({ tool: TOOL, ops: [{ op: 'add', title: 'After clear' }] })
   expect(saved.get('board:cleared').tasks.map((t: any) => t.title)).toEqual(['After clear'])
   expect(saved.get('board:first').tasks.map((t: any) => t.title)).toEqual(['First task'])
+})
+
+test('a session nobody wrote in is left out of the list', async ($, on) => {
+  const dir = transcripts(REPO)
+  const disk = fakeDisk({
+    [dir + '\\real.jsonl']: { text: '{"type":"user"}\n{"type":"ai-title","aiTitle":"Real work"}\n' },
+    [dir + '\\empty.jsonl']: { text: '{"type":"mode"}\n{"type":"permission-mode"}\n' },
+  })
+  stubSession(on, { disk })
+  await start($)
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: 'Real work' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'empty' })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: 'Sessions here' })).toBeDefined()
 })
