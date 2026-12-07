@@ -155,3 +155,17 @@ test('fail ends a task as failed with its reason, and block keeps it waiting', (
   assert.equal(ask.status, 'blocked')
   assert.equal(ask.endedAt, undefined)
 })
+
+test('sessions come in this order: this one, the other open ones, then the closed ones', () => {
+  const w = world()
+  board(w, ['add', 'x'], { session: 'me', terminal: 't1' })
+  running(w, 1, 'me', w.project)
+  running(w, 2, 'open-old', w.project)
+  const at = (iso) => ({ type: 'mode', timestamp: iso, entrypoint: 'cli' })
+  transcript(w, w.project, 'me', [at('2026-01-01T00:00:00Z'), { type: 'user' }, { type: 'ai-title', aiTitle: 'Me' }])
+  transcript(w, w.project, 'closed-new', [at('2026-05-01T00:00:00Z'), { type: 'user' }, { type: 'ai-title', aiTitle: 'Closed new' }])
+  transcript(w, w.project, 'open-old', [at('2026-02-01T00:00:00Z'), { type: 'user' }, { type: 'ai-title', aiTitle: 'Open old' }])
+  transcript(w, w.project, 'closed-old', [at('2026-03-01T00:00:00Z'), { type: 'user' }, { type: 'ai-title', aiTitle: 'Closed old' }])
+  const v = JSON.parse(board(w, ['view', '--cwd', w.project, '--terminal', 't1']).out)
+  assert.deepEqual(v.sessions.map((s) => s.name), ['Me', 'Open old', 'Closed new', 'Closed old'])
+})

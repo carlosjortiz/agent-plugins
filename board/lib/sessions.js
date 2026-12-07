@@ -58,7 +58,7 @@ function scan(file, size, known) {
   }
 }
 
-// The sessions opened from `cwd`, this one first, then by start date, newest first.
+// The sessions opened from `cwd`: this one, then open ones, then closed ones, each by start date, newest first.
 // Leaves out `claude -p` runs and sessions with no prompt, unless they run now.
 export function sessionsHere(cwd, { selfId = null, records = [], cache = null, dir = claudeDir() } = {}) {
   const folder = transcriptDir(cwd, dir)
@@ -94,7 +94,8 @@ export function sessionsHere(cwd, { selfId = null, records = [], cache = null, d
   }
   for (const id of Object.keys(known)) if (!entries.some((e) => e.name === id + '.jsonl')) delete known[id]
   if (cache) writeJson(cache, known)
-  const rank = (s) => (s.id === selfId ? 0 : 1)
+  // This session, then the other open ones, then the closed ones; each group by start date, newest first.
+  const rank = (s) => (s.id === selfId ? 0 : s.running ? 1 : 2)
   return list.sort((a, b) => rank(a) - rank(b) || b.startedAt - a.startedAt)
 }
 
