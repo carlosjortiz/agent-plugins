@@ -1,38 +1,31 @@
-// task-board: Claude's plan as a live, clickable task list, for every session of a workspace.
+// task-board: a pane on the right with three boxes.
+//   Current session  this session's tasks, from the `board` tool. A task expands to its detail, git changes and tool calls.
+//   Pending          tasks that other, closed sessions left open, inside this session's scope (repo, devspace or workspace).
+//   Sessions here    every session opened from this folder, with Resume here, Open in new tab and Delete.
 //
-// Data shape
-//   Record = { sessionId, workspace, updatedAt, goal, tasks: Task[] }   one per session, in $.store under 'board:<sessionId>'
-//   Task   = { title, status, phase?, note?, detail?, startedAt?, endedAt?, ops: Op[] }
-//   Status = 'pending' | 'in_progress' | 'done' | 'blocked'
-//   Op     = { label: string, ok: boolean, ms: number }   one tool call made while the task was in progress
-//
-// Each session writes only its own key, and each write replaces the whole record, so writes are idempotent
-// and sessions never overwrite each other. Every session reads all records of its workspace on a timer.
-// The workspace is the git repository root, or the session's directory outside a repository.
-//
-// Where it draws
-//   Pane 'task-board'  opens at start, docked on the right at about 15% of the terminal in fullscreen.
-//                      This session's board first, then the other sessions of the workspace. Every row is a button.
-//   AbovePrompt        one line: the current task, its phase and activity, and the progress.
+// Data
+//   Record = { sessionId, cwd, name, updatedAt, goal, tasks }   one per session, in $.store under 'board:<sessionId>'
+//   Task   = { title, status, phase?, detail?, note?, startedAt?, endedAt?, ops: Op[], git?: { snaps, stats? } }
+//   Each session writes only its own record and each write replaces it, so writes are idempotent.
+//   Running sessions come from Claude Code's ~/.claude/sessions/<pid>.json, transcripts from ~/.claude/projects/<folder>/.
+//   Workspaces come from herdr's shared "workspaces" (~/.config/herdr-app/shared.json).
+import {
+  addStats, ancestorsUpTo, describeCall, gitDelta, isUnder, locate, mergeTasks, normPath, parentDir,
+  parseBoard, parseTitles, pendingTasks, projectDirName, sessionName, snapshotOf, summarize, writtenFile, DAY,
+} from './model.js'
+import { currentBox, pendingBox, sessionsBox } from './view.js'
 
-const PLUGIN = 'task-board'
 const PANE = 'task-board'
-const FULL_TOOL = 'mcp__' + PLUGIN + '__board'
-const STATUSES = ['pending', 'in_progress', 'done', 'blocked']
-const PHASES = ['planning', 'researching', 'coding', 'testing', 'reviewing', 'documenting', 'waiting']
+const FULL_TOOL = 'mcp__task-board__board'
 const PREFIX = 'board:'
+const DISMISSED = 'dismissed:'
 const KEEP_OPS = 40
-const PREVIEW_OPS = 3
-const MAX_OTHERS = 10
-const SHOW_DAYS = 7
 const KEEP_DAYS = 30
-const DAY = 24 * 60 * 60 * 1000
 const REFRESH_MS = 3000
 const PANE_SHARE = 0.15
 const PANE_MIN_COLUMNS = 24
-
-const ICON = { pending: '○', in_progress: '◉', done: '✔', blocked: '✖' }
-const COLOR = { pending: 'inactive', in_progress: 'claude', done: 'success', blocked: 'error' }
+const CHUNK = 4 * 1024 * 1024
+const SCAN_BUDGET = 2 * CHUNK
 
 const DESCRIPTION = [
   'Show your plan as a live task board beside the user\'s prompt. The user reads it to know what you do now, what is done, and what is left.',
@@ -41,6 +34,7 @@ const DESCRIPTION = [
   'Rules: keep exactly one task in_progress while you work. Mark a task done as soon as it is finished, not in batches.',
   'Set `phase` on the in_progress task to what you do in it now (planning, researching, coding, testing, reviewing, documenting, waiting for the user).',
   'Set `detail` to one or two sentences: what the task does and why, or what came out of it when done.',
+  'Tasks you leave pending or in_progress at the end stay visible to later sessions as pending work, so keep them accurate.',
   'Titles are short imperative phrases (under 60 characters). `goal` is the user\'s request in under 60 characters.',
   'When the user changes the request, rewrite the board. Skip the board for a single trivial step.',
 ].join(' ')
@@ -56,8 +50,8 @@ const INPUT_SCHEMA = {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Short imperative phrase; keep it the same across calls' },
-          status: { type: 'string', enum: STATUSES },
-          phase: { type: 'string', enum: PHASES, description: 'What you do in this task now; set it on the in_progress task' },
+          status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'blocked'] },
+          phase: { type: 'string', enum: ['planning', 'researching', 'coding', 'testing', 'reviewing', 'documenting', 'waiting'], description: 'What you do in this task now; set it on the in_progress task' },
           detail: { type: 'string', description: 'One or two sentences: what and why, or the outcome when done' },
           note: { type: 'string', description: 'Optional short flag, such as why a task is blocked' },
         },
@@ -68,256 +62,253 @@ const INPUT_SCHEMA = {
   required: ['goal', 'tasks'],
 }
 
-// Module state. session.start fills it again after every reload.
-let sessionId = null
-let workspace = null
+// ---------- module state (filled again by session.start after every reload) ----------
+let self = { sessionId: null, cwd: '', place: null, claudeDir: '', home: '' }
 let mine = null
-let others = []
-let othersKey = ''
+let records = []
+let running = new Map()
+let dismissed = new Set()
+let here = []
+let titles = new Map()
+let liveStats = new Map()
 let activity = null
 let expanded = new Set()
+let showAllSessions = false
 let paneShown = false
 let terminalColumns = null
 
-// Parse the tool input at the boundary. Returns { goal, tasks } without ops or times, or a string that says what is wrong.
-export function parseBoard(input) {
-  if (!input || !Array.isArray(input.tasks)) return 'tasks must be an array'
-  const tasks = []
-  for (const raw of input.tasks) {
-    if (!raw || typeof raw.title !== 'string' || !raw.title.trim()) return 'every task needs a title'
-    if (!STATUSES.includes(raw.status)) return 'status must be one of ' + STATUSES.join(', ')
-    const task = { title: raw.title.trim(), status: raw.status }
-    if (PHASES.includes(raw.phase)) task.phase = raw.phase
-    for (const field of ['detail', 'note']) {
-      if (typeof raw[field] === 'string' && raw[field].trim()) task[field] = raw[field].trim()
+// ---------- loading ----------
+
+async function readJson($, path) {
+  try {
+    return JSON.parse(await $.fs.read(path))
+  } catch {
+    return null
+  }
+}
+
+async function loadSelf($) {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) ?? ''
+  const claudeDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? home + '\\.claude'
+  const cwd = await $.session.cwd()
+  const shared = await readJson($, home + '\\.config\\herdr-app\\shared.json')
+  const workspaces = Array.isArray(shared?.workspaces) ? shared.workspaces : []
+  let devspaceDir = null
+  for (const dir of ancestorsUpTo(cwd, workspaces)) {
+    const name = dir.split(/[\\/]/).pop().toLowerCase()
+    if (name.endsWith('-devspace') || (await $.fs.exists(dir + '\\.claude\\devspace.config.json'))) {
+      devspaceDir = dir
+      break
     }
-    tasks.push(task)
   }
-  const goal = typeof input.goal === 'string' ? input.goal.trim() : ''
-  return { goal, tasks }
-}
-
-// Carry ops and times from the previous tasks to the parsed ones, matched by title.
-export function mergeTasks(prevTasks, parsedTasks, now) {
-  const old = new Map((prevTasks ?? []).map((t) => [t.title, t]))
-  return parsedTasks.map((t) => {
-    const before = old.get(t.title)
-    const task = { ...t, ops: before?.ops ?? [] }
-    const startedAt = before?.startedAt ?? (t.status === 'in_progress' ? now : undefined)
-    if (startedAt !== undefined) task.startedAt = startedAt
-    if (t.status === 'done') task.endedAt = before?.status === 'done' && before.endedAt !== undefined ? before.endedAt : now
-    return task
-  })
-}
-
-// Normalize a path so that two sessions in the same folder name the same workspace.
-export function workspaceOf(path) {
-  return String(path ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-}
-
-// The other sessions' records to show: same workspace, recent, newest first.
-export function pickOthers(records, ws, selfId, now) {
-  return records
-    .filter((r) => r && r.workspace === ws && r.sessionId !== selfId && now - r.updatedAt < SHOW_DAYS * DAY && r.tasks?.length)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, MAX_OTHERS)
-}
-
-export function paneColumns(columns) {
-  return Math.max(PANE_MIN_COLUMNS, Math.round(columns * PANE_SHARE))
-}
-
-export function summarize(tasks) {
-  return tasks.filter((t) => t.status === 'done').length + '/' + tasks.length + ' done'
-}
-
-export function formatMs(ms) {
-  if (!(ms >= 0)) return ''
-  if (ms < 1000) return ms + 'ms'
-  const s = Math.round(ms / 1000)
-  if (s < 60) return s + 's'
-  const m = Math.floor(s / 60)
-  return m < 60 ? m + 'm ' + (s % 60) + 's' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm'
-}
-
-export function formatAge(ms) {
-  if (ms < 60 * 1000) return 'now'
-  if (ms < 60 * 60 * 1000) return Math.floor(ms / 60000) + 'm ago'
-  if (ms < DAY) return Math.floor(ms / 3600000) + 'h ago'
-  return Math.floor(ms / DAY) + 'd ago'
-}
-
-function baseName(path) {
-  return typeof path === 'string' ? path.split(/[\\/]/).pop() : ''
-}
-
-function clip(text, max) {
-  const one = String(text ?? '').replace(/\s+/g, ' ').trim()
-  return one.length > max ? one.slice(0, max - 1) + '…' : one
-}
-
-// Turn one tool call into a few words that say what Claude does.
-export function describeCall(e) {
-  switch (e.tool) {
-    case 'Edit':
-    case 'MultiEdit':
-    case 'Write':
-      return 'editing ' + baseName(e.file_path)
-    case 'NotebookEdit':
-      return 'editing ' + baseName(e.notebook_path)
-    case 'Read':
-      return 'reading ' + baseName(e.file_path)
-    case 'Grep':
-    case 'Glob':
-      return 'searching ' + clip(e.pattern, 30)
-    case 'Bash':
-    case 'PowerShell':
-      return 'running ' + clip(e.description || e.command, 40)
-    case 'Agent':
-    case 'Task':
-      return 'delegating: ' + clip(e.description, 40)
-    case 'WebFetch':
-    case 'WebSearch':
-      return 'reading the web'
-    case 'Skill':
-      return 'loading skill ' + clip(e.skill, 30)
-    case 'AskUserQuestion':
-      return 'waiting for your answer'
-    default:
-      if (typeof e.tool === 'string' && e.tool.startsWith('mcp__')) return 'calling ' + e.tool.split('__').slice(1).join(' ')
-      return 'using ' + e.tool
-  }
-}
-
-function activeTask() {
-  return mine?.tasks.find((t) => t.status === 'in_progress') ?? null
-}
-
-async function loadSession($) {
-  sessionId = await $.session.id()
-  const repo = await $.session.repo()
-  workspace = workspaceOf(repo?.root ?? (await $.session.cwd()))
-  mine = (await $.store.get(PREFIX + sessionId)) ?? null
+  self = { sessionId: await $.session.id(), cwd, place: locate(cwd, workspaces, devspaceDir), claudeDir, home }
+  mine = (await $.store.get(PREFIX + self.sessionId)) ?? null
   if (mine && !Array.isArray(mine.tasks)) mine = null
   activity = null
-  expanded = new Set(['s:' + sessionId])
-  await refreshOthers($)
-  $.ui.invalidate('ui.render')
+  liveStats = new Map()
+  expanded = new Set()
+  await refresh($)
 }
 
 async function saveMine($) {
-  mine = { ...mine, sessionId, workspace, updatedAt: await $.clock.now() }
-  await $.store.set(PREFIX + sessionId, mine)
+  mine = { ...mine, sessionId: self.sessionId, cwd: self.cwd, name: running.get(self.sessionId)?.name ?? mine?.name ?? null, updatedAt: await $.clock.now() }
+  await $.store.set(PREFIX + self.sessionId, mine)
 }
 
-// Read every session's record of this workspace. Drop records older than KEEP_DAYS.
-async function refreshOthers($) {
-  const now = await $.clock.now()
-  const records = []
-  for (const key of await $.store.keys()) {
-    if (key === 'sessions') await $.store.delete(key) // index from version 0.2
-    if (!key.startsWith(PREFIX) || key === PREFIX + sessionId) continue
-    const record = await $.store.get(key)
-    if (!record || typeof record.updatedAt !== 'number' || now - record.updatedAt > KEEP_DAYS * DAY) {
-      await $.store.delete(key)
-      continue
-    }
-    records.push(record)
+// Running sessions: one JSON file per process that Claude Code writes and deletes itself.
+async function loadRunning($) {
+  const dir = self.claudeDir + '\\sessions'
+  const next = new Map()
+  for (const entry of await $.fs.list(dir).catch(() => [])) {
+    if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
+    const info = await readJson($, dir + '\\' + entry.name)
+    if (info?.sessionId) next.set(info.sessionId, info)
   }
-  const next = pickOthers(records, workspace, sessionId, now)
-  const key = JSON.stringify(next)
-  if (key !== othersKey) {
-    othersKey = key
-    others = next
-    $.ui.invalidate('ui.render')
+  running = next
+}
+
+async function loadRecords($) {
+  const now = await $.clock.now()
+  const next = []
+  const gone = new Set()
+  for (const key of await $.store.keys()) {
+    if (key === 'sessions') {
+      await $.store.delete(key) // index from version 0.2
+    } else if (key.startsWith(DISMISSED)) {
+      gone.add(key.slice(DISMISSED.length))
+    } else if (key.startsWith(PREFIX) && key !== PREFIX + self.sessionId) {
+      const record = await $.store.get(key)
+      if (!record || typeof record.updatedAt !== 'number' || !record.cwd || now - record.updatedAt > KEEP_DAYS * DAY) await $.store.delete(key)
+      else next.push(record)
+    }
+  }
+  records = next
+  dismissed = gone
+}
+
+// Read the titles a transcript gained since the last read. Spends at most `budget` bytes. Returns what it spent.
+async function scanTitles($, id, path, size, budget) {
+  const known = titles.get(id) ?? { scanned: 0, found: {} }
+  if (known.scanned > size) known.scanned = 0
+  let spent = 0
+  while (known.scanned < size && spent < budget) {
+    const length = Math.min(CHUNK, size - known.scanned)
+    const text = await $.fs.read(path, { as: 'text', offset: known.scanned, length })
+    const end = known.scanned + length >= size ? text.length : text.lastIndexOf('\n') + 1
+    if (end <= 0) break
+    const part = text.slice(0, end)
+    known.found = parseTitles(part, known.found)
+    known.scanned += new TextEncoder().encode(part).length
+    spent += length
+  }
+  titles.set(id, known)
+  return spent
+}
+
+// Every session opened from this folder, from its transcripts.
+async function loadHere($) {
+  const dir = self.claudeDir + '\\projects\\' + projectDirName(self.cwd)
+  const entries = (await $.fs.list(dir).catch(() => [])).filter((e) => e.kind === 'file' && e.name.endsWith('.jsonl'))
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  let budget = SCAN_BUDGET
+  const byId = new Map(records.map((r) => [r.sessionId, r]))
+  if (mine) byId.set(self.sessionId, mine)
+  here = []
+  for (const entry of entries) {
+    const id = entry.name.slice(0, -'.jsonl'.length)
+    if (budget > 0) budget -= await scanTitles($, id, dir + '\\' + entry.name, entry.size, budget)
+    here.push({ id, mtimeMs: entry.mtimeMs, running: running.get(id) ?? null, record: byId.get(id) ?? null, name: sessionName(titles.get(id)?.found, running.get(id), byId.get(id), id) })
   }
 }
+
+async function refresh($) {
+  await loadRunning($)
+  await loadRecords($)
+  await loadHere($)
+  $.ui.invalidate('ui.render')
+}
+
+// ---------- git per task ----------
+
+async function ensureSnapshot($, task, dir) {
+  const copy = await $.vcs.detect({ path: dir }).catch(() => null)
+  if (!copy) return
+  const root = normPath(copy.root)
+  task.git = task.git ?? { snaps: {} }
+  if (task.git.snaps[root]) return
+  const diff = await $.vcs.diff({ path: copy.root, vcs: copy.vcs, base: 'head', isStatOnly: true }).catch(() => null)
+  if (diff?.files) task.git.snaps[root] = { path: copy.root, vcs: copy.vcs, snap: snapshotOf(diff.files) }
+}
+
+async function statsOf($, task) {
+  let total = { modified: 0, added: 0, plus: 0, minus: 0 }
+  for (const { path, vcs, snap } of Object.values(task.git?.snaps ?? {})) {
+    const diff = await $.vcs.diff({ path, vcs, base: 'head', isStatOnly: true }).catch(() => null)
+    if (diff?.files) total = addStats(total, gitDelta(snap, diff.files))
+  }
+  return total
+}
+
+// After a board update: snapshot tasks that just started, freeze the numbers of tasks that just finished.
+async function trackGit($, before) {
+  const was = new Map((before ?? []).map((t) => [t.title, t.status]))
+  for (const task of mine.tasks) {
+    if (task.status === 'in_progress') await ensureSnapshot($, task, self.cwd)
+    if (task.status === 'done' && was.get(task.title) !== 'done' && task.git) task.git.stats = await statsOf($, task)
+  }
+}
+
+async function refreshLiveStats($) {
+  for (const [i, task] of (mine?.tasks ?? []).entries()) {
+    if (task.status === 'in_progress' && expanded.has('c:' + i) && task.git) liveStats.set(task.title, await statsOf($, task))
+  }
+}
+
+// ---------- actions ----------
 
 async function openPane($, focus) {
   paneShown = true
   const args = { id: PANE, title: 'Tasks', backgroundColor: 'transparent' }
-  if (terminalColumns) args.columns = paneColumns(terminalColumns)
+  if (terminalColumns) args.columns = Math.max(PANE_MIN_COLUMNS, Math.round(terminalColumns * PANE_SHARE))
   await $.ui.open(focus ? { ...args, focus: true } : args)
 }
 
-function toggle($, key) {
-  return () => {
-    if (expanded.has(key)) expanded.delete(key)
-    else expanded.add(key)
-    $.ui.invalidate('ui.render')
+async function resumeHere($, id) {
+  try {
+    const result = await $.session.load({ id })
+    if (result?.skip) $.ui.toast('Not resumed: ' + result.skip)
+  } catch (error) {
+    $.ui.toast('Not resumed: ' + (error?.message ?? error))
   }
 }
 
-// The rows of one session's tasks. `live` adds the current activity and the last tool calls to the active task.
-function taskRows($, ui, record, live, now) {
-  const { Text, Button } = ui
-  return record.tasks.flatMap((task, i) => {
-    const key = 't:' + record.sessionId + ':' + i
-    const active = task.status === 'in_progress'
-    const open = expanded.has(key)
-    const end = task.endedAt ?? (live ? now : record.updatedAt)
-    const time = task.startedAt !== undefined ? formatMs(end - task.startedAt) : ''
-    const out = [
-      Button({
-        key,
-        plain: true,
-        onPress: toggle($, key),
-        children: [
-          Text({ color: COLOR[task.status], children: [ICON[task.status]] }),
-          ' ',
-          Text({ bold: active, dimColor: task.status === 'pending', children: [task.title] }),
-          Text({ dimColor: true, children: [time ? '  ' + time : ''] }),
-        ],
-      }),
-    ]
-    const status = [active ? task.phase : null, active && live ? activity : null, task.note].filter(Boolean)
-    if (status.length) out.push(Text({ color: active ? 'warning' : 'subtle', children: ['   ' + status.join(' · ')] }))
-    if (open && task.detail) out.push(Text({ children: ['   ' + task.detail] }))
-    const ops = open ? task.ops : active && live ? task.ops.slice(-PREVIEW_OPS) : []
-    for (const op of ops) {
-      out.push(Text({ color: op.ok ? 'subtle' : 'error', children: ['   ' + (op.ok ? '·' : '✖') + ' ' + op.label + '  ' + formatMs(op.ms)] }))
-    }
-    if (open && task.ops.length === 0 && !task.detail) out.push(Text({ dimColor: true, children: ['   no tool calls yet'] }))
-    return out
-  })
+async function openTab($, id, cwd, name) {
+  const inHerdr = (await $.env.get('TERM_PROGRAM')) === 'herdr' || Boolean(await $.env.get('HC_TERMINAL_SOCKET'))
+  const argv = inHerdr
+    ? ['herdr-app', 'do', 'tab.new', '--name', name.slice(0, 40), '--folder', cwd, '--argv', JSON.stringify(['claude', '--resume', id])]
+    : ['wt', '-w', '0', 'nt', '-d', cwd, 'pwsh', '-NoExit', '-Command', 'claude --resume ' + id]
+  const run = await $.process.run(argv).catch((error) => ({ exitCode: 1, stderr: String(error?.message ?? error) }))
+  if (run.exitCode !== 0) $.ui.toast('Could not open a tab: ' + (run.stderr || 'exit code ' + run.exitCode).trim().slice(0, 200))
 }
 
-// A session's header row: a button that folds or unfolds its tasks.
-function sessionHeader($, ui, record, label, now) {
-  const { Text, Button } = ui
-  const key = 's:' + record.sessionId
-  const open = expanded.has(key)
-  const running = record.tasks.some((t) => t.status === 'in_progress')
-  return Button({
-    key,
-    plain: true,
-    onPress: toggle($, key),
-    children: [
-      Text({ dimColor: true, children: [open ? '▾ ' : '▸ '] }),
-      Text(running ? { bold: true, color: 'claude', children: [record.goal || label] } : { bold: true, children: [record.goal || label] }),
-      Text({ dimColor: true, children: ['  ' + summarize(record.tasks) + ' · ' + (label === 'this session' ? label : formatAge(now - record.updatedAt))] }),
-    ],
-  })
+async function removeTree($, path) {
+  for (const entry of await $.fs.list(path).catch(() => [])) {
+    const child = path + '\\' + entry.name
+    if (entry.kind === 'dir') await removeTree($, child)
+    else await $.fs.remove(child)
+  }
+  await $.fs.remove(path).catch(() => {})
+}
+
+async function deleteSession($, id, name) {
+  const answer = await $.ui.ask('Delete the session "' + name + '"? Its transcript is removed and cannot be resumed.', ['Delete', 'Cancel'])
+  if (answer !== 'Delete') return
+  const dir = self.claudeDir + '\\projects\\' + projectDirName(self.cwd)
+  await $.fs.remove(dir + '\\' + id + '.jsonl').catch(() => {})
+  await removeTree($, dir + '\\' + id)
+  await $.store.delete(PREFIX + id)
+  titles.delete(id)
+  await refresh($)
+}
+
+async function dismissTask($, sessionId, title) {
+  await $.store.set(DISMISSED + sessionId + '|' + title, true)
+  await refresh($)
+}
+
+async function workHere($, record, task) {
+  const text = 'Continue this pending task from the session "' + (record.name ?? record.sessionId) + '" (' + record.cwd + '): ' + task.title + (task.detail ? '. ' + task.detail : '')
+  await $.prompt.fill({ text, mode: 'replace' })
+}
+
+function scopeLabel() {
+  const p = self.place
+  if (!p) return ''
+  const last = (path) => path.split('\\').pop()
+  if (p.level === 'repo') return 'repo ' + last(p.node)
+  if (p.level === 'devspace') return 'devspace ' + last(p.node) + ' and its repos'
+  return p.workspace ? 'workspace ' + p.workspace : 'this folder'
 }
 
 export function register(on) {
   on('session.start', async ($, e, next) => {
-    await loadSession($)
+    await loadSelf($)
     await $.tool.register({ name: 'board', title: 'Task board', description: DESCRIPTION, inputSchema: INPUT_SCHEMA, isDeferred: false })
     await $.command.register({ name: 'board', description: 'Open the task board pane', immediate: true })
     if (e.isInteractive) {
-      // Open as soon as a render has told us the terminal's width, and read the other sessions on a timer.
+      // Open once a render has told us the terminal's width. Then keep the boxes current.
       $.clock.every(REFRESH_MS, async () => {
         if (!paneShown && terminalColumns) await openPane($, false)
-        await refreshOthers($)
+        await refresh($)
+        await refreshLiveStats($)
       })
     }
     return next(e)
   })
 
-  // /clear, /resume and /branch move to another session id, so load that session's board.
+  // /clear, /resume and /branch move to another session id.
   on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
-    await loadSession($)
+    await loadSelf($)
     return next(e)
   })
 
@@ -333,15 +324,19 @@ export function register(on) {
     if (e.tool === FULL_TOOL) {
       const parsed = parseBoard(e)
       if (typeof parsed === 'string') return { result: 'Board not changed: ' + parsed + '.' }
-      mine = { goal: parsed.goal, tasks: mergeTasks(mine?.tasks, parsed.tasks, await $.clock.now()) }
+      const before = mine?.tasks
+      mine = { ...mine, goal: parsed.goal, tasks: mergeTasks(before, parsed.tasks, await $.clock.now()) }
+      await trackGit($, before)
       await saveMine($)
       $.ui.invalidate('ui.render')
-      return { result: 'Board updated: ' + summarize(mine.tasks) + '.' }
+      return { result: 'Board updated: ' + summarize(mine.tasks) + ' done.' }
     }
     if (e.agentId) return next(e)
 
     const label = describeCall(e)
-    const task = activeTask()
+    const task = mine?.tasks.find((t) => t.status === 'in_progress') ?? null
+    const file = writtenFile(e)
+    if (task && file) await ensureSnapshot($, task, parentDir(file))
     activity = label
     $.ui.invalidate('ui.render')
     const start = await $.clock.now()
@@ -365,12 +360,11 @@ export function register(on) {
   // One line above the prompt. It also reads the terminal's width for the pane.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.viewport?.columns) terminalColumns = e.viewport.columns
-    if (!mine || mine.tasks.length === 0 || e.props.hasSurvey) return next(e)
+    if (!mine || !mine.tasks.length || e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const task = activeTask()
+    const task = mine.tasks.find((t) => t.status === 'in_progress')
     const line = task
-      ? [Text({ color: COLOR.in_progress, children: [ICON.in_progress] }), ' ', task.title,
-         Text({ color: 'warning', children: [' ' + [task.phase, activity].filter(Boolean).join(' · ')] })]
+      ? [Text({ color: 'claude', children: ['◉'] }), ' ', task.title, Text({ color: 'warning', children: [' ' + [task.phase, activity].filter(Boolean).join(' · ')] })]
       : [Text({ color: 'claude', bold: true, children: ['Tasks'] }), ' ', mine.goal]
     return Box({
       flexDirection: 'row',
@@ -379,34 +373,48 @@ export function register(on) {
       children: [
         Button({ key: 'open-board', plain: true, onPress: () => openPane($, true), children: line }),
         Box({ flexGrow: 1 }),
-        Text({ dimColor: true, children: [summarize(mine.tasks) + ' · /board'] }),
+        Text({ dimColor: true, children: [summarize(mine.tasks) + ' done · /board'] }),
       ],
     })
   })
 
-  // This session's board, then the other sessions of the workspace.
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     if (e.requestId !== PANE) return next(e)
     if (e.viewport?.columns) terminalColumns = e.viewport.columns
     const ui = $.ui.resolve(e)
-    const { Box, Text } = ui
-    const now = await $.clock.now()
-    const mineRecord = mine ? { ...mine, sessionId } : null
-
-    const sections = []
-    if (mineRecord && mineRecord.tasks.length) {
-      sections.push(sessionHeader($, ui, mineRecord, 'this session', now))
-      if (expanded.has('s:' + sessionId)) sections.push(...taskRows($, ui, mineRecord, true, now))
-    } else {
-      sections.push(Text({ dimColor: true, children: ['No plan in this session yet.'] }))
+    const nameOf = (id) => sessionName(titles.get(id)?.found, running.get(id), records.find((r) => r.sessionId === id), id)
+    const vm = {
+      now: await $.clock.now(),
+      sessionId: self.sessionId,
+      cwd: self.cwd,
+      selfName: nameOf(self.sessionId),
+      mine,
+      activity,
+      expanded,
+      liveStats,
+      pending: pendingTasks(records, self.place?.scope ?? [normPath(self.cwd)], self.sessionId, new Set(running.keys()), dismissed),
+      scopeLabel: scopeLabel(),
+      here,
+      showAllSessions,
+      nameOf,
     }
-    if (others.length) {
-      sections.push(Text({ children: [' '] }), Text({ dimColor: true, children: ['Other sessions here'] }))
-      for (const record of others) {
-        sections.push(sessionHeader($, ui, record, 'session', now))
-        if (expanded.has('s:' + record.sessionId)) sections.push(...taskRows($, ui, record, false, now))
-      }
+    const h = {
+      toggle: (key) => async () => {
+        if (expanded.has(key)) expanded.delete(key)
+        else expanded.add(key)
+        $.ui.invalidate('ui.render')
+      },
+      toggleAllSessions: () => {
+        showAllSessions = !showAllSessions
+        $.ui.invalidate('ui.render')
+      },
+      workHere: (record, task) => () => workHere($, record, task),
+      openSession: (id, cwd) => () => (isUnder(cwd, self.cwd) && normPath(cwd) === normPath(self.cwd) ? resumeHere($, id) : openTab($, id, cwd, nameOf(id))),
+      dismiss: (id, title) => () => dismissTask($, id, title),
+      resumeHere: (id) => () => resumeHere($, id),
+      openTab: (id, cwd, name) => () => openTab($, id, cwd, name),
+      deleteSession: (id, name) => () => deleteSession($, id, name),
     }
-    return Box({ flexDirection: 'column', children: sections })
+    return ui.Box({ flexDirection: 'column', children: [currentBox(ui, vm, h), pendingBox(ui, vm, h), sessionsBox(ui, vm, h)] })
   })
 }

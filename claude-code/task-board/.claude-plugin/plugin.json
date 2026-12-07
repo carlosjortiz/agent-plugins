@@ -1,7 +1,7 @@
 {
   "name": "task-board",
-  "version": "0.3.0",
-  "description": "Live task board: a clickable sidebar with Claude's plan for this session and the other sessions of the workspace, plus a one-line status above the prompt",
+  "version": "0.4.0",
+  "description": "A pane with three boxes: this session's tasks with git changes, pending tasks left by closed sessions in the same repo, devspace or workspace, and the sessions of this folder with resume, open in tab and delete",
   "author": { "name": "krlosjortiz" },
   "license": "MIT",
   "keywords": ["mod", "tasks", "plan", "todo", "status"]
