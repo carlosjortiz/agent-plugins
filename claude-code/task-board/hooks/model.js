@@ -9,7 +9,7 @@ export const DAY = 24 * 60 * 60 * 1000
 //   Task  = { id: 'T<n>', title, status, phase?, detail?, note?, startedAt?, endedAt?, ops: Op[], git? }
 //   Ids are never reused, so 'T3' names the same task for the whole session.
 
-export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'take', 'dismiss']
+export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '✖' }
 
 // Give old records (lists without ids) their ids, and make sure nextId is past every id.
@@ -21,19 +21,23 @@ export function normalizeBoard(stored) {
   return { goal: stored?.goal ?? '', nextId: next, tasks }
 }
 
-// A task of another session, as `list pending`, `take` and `dismiss` name it: '<first 8 of the session id>:<task id>'.
-export function refOf(sessionId, taskId) {
-  return String(sessionId).slice(0, 8) + ':' + taskId
-}
-
 export function formatBoard(board) {
   const lines = board.tasks.map((t) => t.id + ' ' + MARK[t.status] + ' ' + t.title + (t.status === 'in_progress' && t.phase ? ' [' + t.phase + ']' : ''))
   return (board.goal ? 'Goal: ' + board.goal + '\n' : '') + (lines.length ? lines.join('\n') : '(no tasks)')
 }
 
-export function formatPending(pending) {
-  if (!pending.length) return 'No pending tasks from other sessions.'
-  return pending.map((p) => p.ref + ' ' + MARK[p.task.status] + ' ' + p.task.title + ' (' + p.sessionName + ', ' + (p.isOpen ? 'open' : 'closed') + ')').join('\n')
+// ---------- pending: one global list of work put off for later ----------
+//   Item = { id: 'P<4 chars>', title, detail?, createdAt, origin: { sessionId, cwd, name } }
+//   The origin is where the item was put off: the session to open for its context.
+
+export function formatPending(items) {
+  if (!items.length) return 'Pending is empty here.'
+  return items.map((it) => it.id + ' ' + it.title + (it.detail ? ' — ' + it.detail : '')).join('\n')
+}
+
+// The items whose origin folder is inside `scope`, newest first.
+export function pendingInScope(items, scope) {
+  return items.filter((it) => scope.some((root) => isUnder(it.origin?.cwd, root))).sort((a, b) => b.createdAt - a.createdAt)
 }
 
 function setFields(task, op, now, moves) {
@@ -66,18 +70,20 @@ function setFields(task, op, now, moves) {
   return null
 }
 
-// Apply a list of operations to a board. All or nothing: one bad operation changes nothing.
-// `pending` is the list `list pending`, `take` and `dismiss` work on: [{ ref, task, sessionName, isOpen }].
-// Returns { error } or { board, lines, started, finished, dismissed, changed }.
-export function applyOps(board, ops, now, pending = []) {
+// Apply a list of operations. All or nothing: one bad operation changes nothing.
+// ctx: { pending: the items in scope, origin: this session ({ sessionId, cwd, name }), makeId: () => a new pending id }
+// Returns { error } or { board, lines, started, finished, changed, pendingAdd, pendingRemove }.
+export function applyOps(board, ops, now, ctx = {}) {
   if (!Array.isArray(ops) || !ops.length) return { error: 'ops must be a non-empty list' }
   const b = normalizeBoard(JSON.parse(JSON.stringify(board ?? {})))
+  const pending = ctx.pending ?? []
   const moves = { started: [], finished: [] }
   const lines = []
-  const dismissed = []
+  const pendingAdd = []
+  const pendingRemove = []
   let changed = false
   const find = (id) => b.tasks.find((t) => t.id === String(id ?? '').toUpperCase())
-  const findPending = (ref) => pending.find((p) => p.ref === ref)
+  const findPending = (id) => pending.find((it) => it.id.toUpperCase() === String(id ?? '').toUpperCase() && !pendingRemove.includes(it.id))
   for (const [i, op] of ops.entries()) {
     const fail = (why) => ({ error: 'op ' + (i + 1) + ' (' + op?.op + '): ' + why })
     if (!op || !OPS.includes(op.op)) return fail('op must be one of ' + OPS.join(', '))
@@ -117,24 +123,44 @@ export function applyOps(board, ops, now, pending = []) {
       changed = true
     } else if (op.op === 'list') {
       lines.push(op.scope === 'pending' ? formatPending(pending) : formatBoard(b))
+    } else if (op.op === 'defer') {
+      // Put work off: a task of this board (it leaves the board), or a new item from a title.
+      const task = op.id ? find(op.id) : null
+      if (op.id && !task) return fail('no task ' + op.id)
+      const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : task?.title
+      if (!title) return fail('defer needs a title or the id of a task')
+      const detail = typeof op.detail === 'string' && op.detail.trim() ? op.detail.trim() : task?.detail
+      if (task) {
+        b.tasks.splice(b.tasks.indexOf(task), 1)
+        changed = true
+      }
+      const same = [...pending, ...pendingAdd].find((it) => it.title === title && it.origin?.sessionId === ctx.origin?.sessionId && !pendingRemove.includes(it.id))
+      if (same) {
+        lines.push(same.id + ' already pending')
+        continue
+      }
+      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin }
+      if (detail) item.detail = detail
+      pendingAdd.push(item)
+      lines.push('deferred ' + (task ? task.id + ' ' : '') + 'as ' + item.id)
     } else if (op.op === 'take') {
-      const p = findPending(op.id)
-      if (!p) return fail('no pending task ' + op.id + '; run list with scope pending')
-      const task = { id: 'T' + b.nextId, title: p.task.title, status: 'pending', ops: [] }
-      if (p.task.detail) task.detail = p.task.detail
-      task.note = 'from ' + p.sessionName
+      const item = findPending(op.id)
+      if (!item) return fail('no pending item ' + op.id + '; list with scope pending')
+      const task = { id: 'T' + b.nextId, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
+      if (item.detail) task.detail = item.detail
       b.tasks.push(task)
       b.nextId += 1
-      dismissed.push(p.ref)
-      lines.push('took ' + p.ref + ' as ' + task.id)
+      pendingRemove.push(item.id)
+      lines.push('took ' + item.id + ' as ' + task.id)
       changed = true
-    } else if (op.op === 'dismiss') {
-      if (!findPending(op.id)) return fail('no pending task ' + op.id)
-      dismissed.push(op.id)
-      lines.push('dismissed ' + op.id)
+    } else if (op.op === 'resolve') {
+      const item = findPending(op.id)
+      if (!item) return fail('no pending item ' + op.id)
+      pendingRemove.push(item.id)
+      lines.push('resolved ' + item.id)
     }
   }
-  return { board: b, lines, started: moves.started, finished: moves.finished, dismissed, changed }
+  return { board: b, lines, started: moves.started, finished: moves.finished, changed, pendingAdd, pendingRemove }
 }
 
 export function summarize(tasks) {
@@ -298,18 +324,6 @@ export function parseTitles(text, prev = {}) {
 
 export function sessionName(titles, running, record, id) {
   return titles?.custom || (running?.nameSource === 'user' ? running.name : null) || titles?.ai || record?.goal || running?.name || id.slice(0, 8)
-}
-
-// The unfinished tasks of other sessions inside `scope`, open or closed. Newest session first.
-export function pendingTasks(records, scope, selfId, dismissed) {
-  const out = []
-  for (const r of records) {
-    if (!r || r.sessionId === selfId || !Array.isArray(r.tasks)) continue
-    if (!scope.some((root) => isUnder(r.cwd, root))) continue
-    const tasks = normalizeBoard(r).tasks.filter((t) => t.status !== 'done' && !dismissed.has(refOf(r.sessionId, t.id)))
-    if (tasks.length) out.push({ record: r, tasks })
-  }
-  return out.sort((a, b) => b.record.updatedAt - a.record.updatedAt)
 }
 
 // ---------- git per task ----------

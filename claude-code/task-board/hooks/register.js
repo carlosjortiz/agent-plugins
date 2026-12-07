@@ -1,6 +1,6 @@
 // task-board: a pane on the right with three boxes.
 //   Current session  this session's tasks, from the `board` tool. A task expands to its detail, git changes and tool calls.
-//   Pending          tasks that other, closed sessions left open, inside this session's scope (repo, devspace or workspace).
+//   Pending          one global list of work put off for later, shown by scope (repo, devspace or workspace).
 //   Sessions here    every session opened from this folder, with Resume here, Open in new tab and Delete.
 //
 // Data
@@ -11,14 +11,14 @@
 //   Workspaces come from herdr's shared "workspaces" (~/.config/herdr-app/shared.json).
 import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, locate, normalizeBoard, normPath, parentDir,
-  parseTitles, pendingTasks, projectDirName, refOf, sessionName, snapshotOf, summarize, writtenFile, DAY,
+  parseTitles, pendingInScope, projectDirName, sessionName, snapshotOf, summarize, writtenFile, DAY,
 } from './model.js'
 import { currentBox, pendingBox, sessionsBox } from './view.js'
 
 const PANE = 'task-board'
 const FULL_TOOL = 'mcp__task-board__board'
 const PREFIX = 'board:'
-const DISMISSED = 'dismissed:'
+const PENDING = 'pending:'
 const KEEP_OPS = 40
 const KEEP_DAYS = 30
 const REFRESH_MS = 3000
@@ -34,11 +34,12 @@ const DESCRIPTION = [
   'add {title, status?, phase?, detail?, before?} creates a task and answers its id (T1, T2...).',
   'update {id, status?, phase?, detail?, note?, title?} changes only the fields you send.',
   'remove {id}. goal {goal} sets the one-line goal.',
-  'list {scope: "mine" | "pending"}: "pending" lists unfinished tasks of other sessions in this repo, devspace or workspace, with refs like a1b2c3d4:T2.',
-  'take {id: ref} copies a pending task into this board and hides it from the pending list. dismiss {id: ref} only hides it.',
+  'list {scope: "mine" | "pending"}: "pending" is the list of work put off for later in this repo, devspace or workspace, with ids like P7K2.',
+  'defer {id?, title?, detail?} puts work off: a task of this board (it leaves the board) or a new item. Use it when the user says to leave something for later. Put in detail the context a later session needs.',
+  'take {id: P...} moves a pending item into this board. resolve {id: P...} closes it.',
   'Every call answers with the result of each operation and the board.',
   'Rules: before a task with 2 or more steps, set the goal and add the steps. Keep exactly one task in_progress while you work, with its phase (planning, researching, coding, testing, reviewing, documenting, waiting).',
-  'Mark a task done as soon as it is finished. Set detail to what and why, or to the outcome when done. Tasks left open stay visible to later sessions as pending work.',
+  'Mark a task done as soon as it is finished. Set detail to what and why, or to the outcome when done.',
   'Titles are short imperative phrases under 60 characters. Skip the board for a single trivial step.',
 ].join(' ')
 
@@ -51,8 +52,8 @@ const INPUT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          op: { type: 'string', enum: ['add', 'update', 'remove', 'goal', 'list', 'take', 'dismiss'] },
-          id: { type: 'string', description: 'Task id (T3) for update and remove; pending ref (a1b2c3d4:T2) for take and dismiss' },
+          op: { type: 'string', enum: ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve'] },
+          id: { type: 'string', description: 'Task id (T3) for update, remove and defer; pending id (P7K2) for take and resolve' },
           title: { type: 'string', description: 'Short imperative phrase' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'blocked'] },
           phase: { type: 'string', enum: ['planning', 'researching', 'coding', 'testing', 'reviewing', 'documenting', 'waiting'] },
@@ -60,7 +61,7 @@ const INPUT_SCHEMA = {
           note: { type: 'string', description: 'Short flag, such as why a task is blocked. Empty text clears it.' },
           before: { type: 'string', description: 'add: put the new task before this id' },
           goal: { type: 'string', description: 'goal: the user\'s request, under 60 characters' },
-          scope: { type: 'string', enum: ['mine', 'pending'], description: 'list: this board or other sessions\' pending tasks' },
+          scope: { type: 'string', enum: ['mine', 'pending'], description: 'list: this board, or the work put off for later' },
         },
         required: ['op'],
       },
@@ -74,7 +75,7 @@ let self = { sessionId: null, cwd: '', place: null, claudeDir: '', home: '' }
 let mine = null
 let records = []
 let running = new Map()
-let dismissed = new Set()
+let pendingItems = []
 let here = []
 let titles = new Map()
 let liveStats = new Map()
@@ -137,12 +138,13 @@ async function loadRunning($) {
 async function loadRecords($) {
   const now = await $.clock.now()
   const next = []
-  const gone = new Set()
+  const items = []
   for (const key of await $.store.keys()) {
-    if (key === 'sessions') {
-      await $.store.delete(key) // index from version 0.2
-    } else if (key.startsWith(DISMISSED)) {
-      gone.add(key.slice(DISMISSED.length))
+    if (key === 'sessions' || key.startsWith('dismissed:')) {
+      await $.store.delete(key) // keys of versions 0.2 and 0.5
+    } else if (key.startsWith(PENDING)) {
+      const item = await $.store.get(key)
+      if (item?.id && item.origin?.cwd) items.push(item)
     } else if (key.startsWith(PREFIX) && key !== PREFIX + self.sessionId) {
       const record = await $.store.get(key)
       if (!record || typeof record.updatedAt !== 'number' || !record.cwd || now - record.updatedAt > KEEP_DAYS * DAY) await $.store.delete(key)
@@ -150,7 +152,7 @@ async function loadRecords($) {
     }
   }
   records = next
-  dismissed = gone
+  pendingItems = items
 }
 
 // Read the titles a transcript gained since the last read. Spends at most `budget` bytes. Returns what it spent.
@@ -278,38 +280,56 @@ async function deleteSession($, id, name) {
 }
 
 function nameOf(id) {
-  return sessionName(titles.get(id)?.found, running.get(id), records.find((r) => r.sessionId === id), id)
+  const record = id === self.sessionId ? mine : records.find((r) => r.sessionId === id)
+  return sessionName(titles.get(id)?.found, running.get(id), record, id)
 }
 
-// The pending tasks of other sessions in this session's scope, flat, each with its ref.
-function pendingList() {
-  const groups = pendingTasks(records, self.place?.scope ?? [normPath(self.cwd)], self.sessionId, dismissed)
-  return groups.flatMap(({ record, tasks }) =>
-    tasks.map((task) => ({ ref: refOf(record.sessionId, task.id), task, record, sessionName: nameOf(record.sessionId), isOpen: running.has(record.sessionId) })))
+// The pending items this session sees: those put off in its repo, devspace or workspace.
+function pendingHere() {
+  return pendingInScope(pendingItems, self.place?.scope ?? [normPath(self.cwd)])
 }
 
-// Run operations on this session's board, the same way for the tool and the pane's buttons.
+// A new pending id, P and 4 letters or digits, that no item uses yet.
+function newPendingId(now, taken) {
+  let n = Math.floor(now / 7) % 1679616
+  let id
+  do id = 'P' + (n++ % 1679616).toString(36).padStart(4, '0')
+  while (taken.has(id))
+  taken.add(id)
+  return id
+}
+
+// Run operations, the same way for the tool and the pane's buttons.
 async function runOps($, ops) {
-  const result = applyOps(mine ?? {}, ops, await $.clock.now(), pendingList())
+  const now = await $.clock.now()
+  const taken = new Set(pendingItems.map((it) => it.id))
+  const origin = { sessionId: self.sessionId, cwd: self.cwd, name: nameOf(self.sessionId) }
+  const result = applyOps(mine ?? {}, ops, now, { pending: pendingHere(), origin, makeId: () => newPendingId(now, taken) })
   if (result.error) return result
   if (result.changed) {
     mine = { ...mine, ...result.board }
     await trackGit($, result.started, result.finished)
     await saveMine($)
   }
-  for (const ref of result.dismissed) await $.store.set(DISMISSED + ref, true)
-  if (result.dismissed.length) await loadRecords($)
+  // One key per item: sessions never overwrite each other's items.
+  for (const item of result.pendingAdd) await $.store.set(PENDING + item.id, item)
+  for (const id of result.pendingRemove) await $.store.delete(PENDING + id)
+  if (result.pendingAdd.length || result.pendingRemove.length) await loadRecords($)
   $.ui.invalidate('ui.render')
   return result
 }
 
-async function dismissTask($, ref) {
-  await runOps($, [{ op: 'dismiss', id: ref }])
+async function resolvePending($, id) {
+  await runOps($, [{ op: 'resolve', id }])
 }
 
-// Take a pending task into this board and put it in the prompt, ready to send.
-async function workHere($, ref) {
-  const result = await runOps($, [{ op: 'take', id: ref }])
+async function addPending($, text) {
+  if (text.trim()) await runOps($, [{ op: 'defer', title: text.trim() }])
+}
+
+// Take a pending item into this board and put it in the prompt, ready to send.
+async function workHere($, id) {
+  const result = await runOps($, [{ op: 'take', id }])
   if (result.error) return $.ui.toast(result.error)
   const task = mine.tasks[mine.tasks.length - 1]
   await $.prompt.fill({ text: 'Work on task ' + task.id + ' of the board: ' + task.title + (task.detail ? '. ' + task.detail : ''), mode: 'replace' })
@@ -420,7 +440,7 @@ export function register(on) {
       activity,
       expanded,
       liveStats,
-      pending: pendingList(),
+      pending: pendingHere(),
       scopeLabel: scopeLabel(),
       here,
       showAllSessions,
@@ -436,9 +456,10 @@ export function register(on) {
         showAllSessions = !showAllSessions
         $.ui.invalidate('ui.render')
       },
-      workHere: (ref) => () => workHere($, ref),
+      workHere: (id) => () => workHere($, id),
       openSession: (id, cwd) => () => (normPath(cwd) === normPath(self.cwd) ? resumeHere($, id) : openTab($, id, cwd, nameOf(id))),
-      dismiss: (ref) => () => dismissTask($, ref),
+      resolve: (id) => () => resolvePending($, id),
+      addPending: (text) => addPending($, text),
       resumeHere: (id) => () => resumeHere($, id),
       openTab: (id, cwd, name) => () => openTab($, id, cwd, name),
       deleteSession: (id, name) => () => deleteSession($, id, name),

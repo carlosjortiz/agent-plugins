@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { applyOps, formatBoard, gitDelta, locate, normalizeBoard, parseTitles, pendingTasks, projectDirName, sessionName, snapshotOf } from '../hooks/model.js'
+import { applyOps, formatBoard, gitDelta, locate, normalizeBoard, parseTitles, pendingInScope, projectDirName, sessionName, snapshotOf } from '../hooks/model.js'
 
 const WORKSPACES = [
   { name: 'personal', roots: ['d:\\personal'] },
@@ -60,17 +60,6 @@ test('a git delta counts only what changed since the snapshot', () => {
   expect(gitDelta(snap, now)).toEqual({ modified: 2, added: 1, plus: 13, minus: 4 })
 })
 
-test('pending tasks come from other sessions in the scope, open or closed, and dismissed ones are gone', () => {
-  const rec = (sessionId: string, cwd: string, tasks: any[], updatedAt = 1) => ({ sessionId, cwd, updatedAt, goal: 'g', tasks })
-  const records = [
-    rec('closed01', 'D:/businet/pulso-devspace/repos/api', [{ id: 'T1', title: 'Left', status: 'pending' }, { id: 'T2', title: 'Done', status: 'done' }, { id: 'T3', title: 'Gone', status: 'pending' }]),
-    rec('open0001', 'D:/businet/pulso-devspace', [{ id: 'T1', title: 'Still running', status: 'in_progress' }], 2),
-    rec('outside1', 'D:/personal', [{ id: 'T1', title: 'Other workspace', status: 'pending' }]),
-  ]
-  const out = pendingTasks(records, ['d:/businet/pulso-devspace'], 'me', new Set(['closed01:T3']))
-  expect(out.map((g: any) => g.tasks.map((t: any) => t.title))).toEqual([['Still running'], ['Left']])
-})
-
 test('add, update and remove work by id, and ids are never reused', () => {
   let r: any = applyOps({}, [{ op: 'goal', goal: 'Ship it' }, { op: 'add', title: 'Build' }, { op: 'add', title: 'Test' }], 10)
   expect(r.lines).toEqual(['goal set', 'added T1', 'added T2'])
@@ -108,13 +97,48 @@ test('old boards without ids get them', () => {
   expect(b.nextId).toBe(3)
 })
 
-test('take copies a pending task here and dismisses it there', () => {
-  const pending = [{ ref: 'abcd1234:T2', task: { id: 'T2', title: 'Add the endpoint', status: 'pending', detail: 'POST /orders' }, sessionName: 'Old work', isOpen: false }]
-  const list: any = applyOps({}, [{ op: 'list', scope: 'pending' }], 1, pending)
-  expect(list.lines).toEqual(['abcd1234:T2 ○ Add the endpoint (Old work, closed)'])
-  expect(list.changed).toBe(false)
-  const r: any = applyOps({}, [{ op: 'take', id: 'abcd1234:T2' }], 1, pending)
-  expect(r.lines).toEqual(['took abcd1234:T2 as T1'])
-  expect(r.board.tasks[0]).toEqual({ id: 'T1', title: 'Add the endpoint', status: 'pending', ops: [], detail: 'POST /orders', note: 'from Old work' })
-  expect(r.dismissed).toEqual(['abcd1234:T2'])
+const ORIGIN = { sessionId: 'sess-1', cwd: 'D:/businet/pulso-devspace/repos/api', name: 'Login work' }
+const ids = () => {
+  let n = 0
+  return () => 'P' + String(++n).padStart(4, '0')
+}
+
+test('defer moves a board task to pending, with its origin and context', () => {
+  const board = applyOps({}, [{ op: 'add', title: 'Fix the timeout', detail: 'Only on slow networks.' }, { op: 'add', title: 'Ship' }], 1).board
+  const r: any = applyOps(board, [{ op: 'defer', id: 'T1', detail: 'Repro: throttle to 3G, then log in.' }], 50, { origin: ORIGIN, makeId: ids() })
+  expect(r.lines).toEqual(['deferred T1 as P0001'])
+  expect(r.board.tasks.map((t: any) => t.id)).toEqual(['T2'])
+  expect(r.pendingAdd).toEqual([{ id: 'P0001', title: 'Fix the timeout', createdAt: 50, origin: ORIGIN, detail: 'Repro: throttle to 3G, then log in.' }])
+})
+
+test('deferring the same title again from the same session answers the existing id', () => {
+  const pending = [{ id: 'P0009', title: 'Fix the timeout', createdAt: 1, origin: ORIGIN }]
+  const r: any = applyOps({}, [{ op: 'defer', title: 'Fix the timeout' }], 2, { pending, origin: ORIGIN, makeId: ids() })
+  expect(r.lines).toEqual(['P0009 already pending'])
+  expect(r.pendingAdd).toEqual([])
+})
+
+test('take moves a pending item into the board, and resolve closes one', () => {
+  const pending = [
+    { id: 'P0001', title: 'Fix the timeout', detail: 'Slow networks.', createdAt: 1, origin: ORIGIN },
+    { id: 'P0002', title: 'Old idea', createdAt: 2, origin: ORIGIN },
+  ]
+  const r: any = applyOps({}, [{ op: 'take', id: 'p0001' }, { op: 'resolve', id: 'P0002' }], 5, { pending, origin: ORIGIN, makeId: ids() })
+  expect(r.lines).toEqual(['took P0001 as T1', 'resolved P0002'])
+  expect(r.board.tasks[0]).toEqual({ id: 'T1', title: 'Fix the timeout', status: 'pending', ops: [], note: 'from pending P0001', detail: 'Slow networks.' })
+  expect(r.pendingRemove).toEqual(['P0001', 'P0002'])
+  expect(applyOps({}, [{ op: 'take', id: 'P0001' }, { op: 'take', id: 'P0001' }], 5, { pending }).error).toBe('op 2 (take): no pending item P0001; list with scope pending')
+})
+
+test('a session sees the pending items put off inside its scope only', () => {
+  const at = (id: string, cwd: string, createdAt: number) => ({ id, title: id, createdAt, origin: { sessionId: 's', cwd, name: null } })
+  const items = [
+    at('P0001', 'D:/businet/pulso-devspace/repos/api', 1),
+    at('P0002', 'D:/businet/pulso-devspace', 3),
+    at('P0003', 'D:/businet/pulso-devspace/repos/web', 2),
+    at('P0004', 'D:/personal', 4),
+  ]
+  expect(pendingInScope(items, ['d:/businet/pulso-devspace/repos/api']).map((i: any) => i.id)).toEqual(['P0001'])
+  expect(pendingInScope(items, ['d:/businet/pulso-devspace']).map((i: any) => i.id)).toEqual(['P0002', 'P0003', 'P0001'])
+  expect(applyOps({}, [{ op: 'list', scope: 'pending' }], 1, { pending: [] }).lines).toEqual(['Pending is empty here.'])
 })

@@ -5,7 +5,7 @@ Personal plugins for coding agents. One folder per agent, one subfolder per plug
 | Plugin | Agent | What it does |
 | --- | --- | --- |
 | [automata](claude-code/automata/README.md) | Claude Code | `aa:mode` working style, playbooks and agents (fork of pstack) |
-| [task-board](claude-code/task-board/README.md) | Claude Code | Mod: side pane with this session's tasks, pending tasks of closed sessions, and the sessions of this folder |
+| [task-board](claude-code/task-board/README.md) | Claude Code | Mod: side pane with this session's tasks, a global list of work put off for later, and the sessions of this folder |
 
 ## Load
 

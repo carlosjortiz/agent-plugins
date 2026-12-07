@@ -85,42 +85,31 @@ export function currentBox(ui, vm, h) {
   return box(ui, 'Current session', vm.selfName + ' · ' + summarize(record.tasks), rows)
 }
 
-// Box 2: unfinished tasks of other sessions inside this session's scope, grouped by session, newest first.
+// Box 2: work put off for later, in this session's scope. Its origin (session and folder) shows only when expanded.
 export function pendingBox(ui, vm, h) {
-  const { Text } = ui
-  const groups = new Map()
-  for (const p of vm.pending) {
-    if (!groups.has(p.record.sessionId)) groups.set(p.record.sessionId, [])
-    groups.get(p.record.sessionId).push(p)
+  const { Text, Button, Input } = ui
+  const rows = [
+    Input({ key: 'pending-new', placeholder: 'Put something off for later', value: '', submitLabel: 'add', onSubmit: h.addPending }),
+  ]
+  for (const item of vm.pending) {
+    const key = 'p:' + item.id
+    rows.push(Button({
+      key,
+      plain: true,
+      onPress: h.toggle(key),
+      children: [Text({ color: 'warning', children: ['▪ '] }), Text({ children: [item.title] }), Text({ dimColor: true, children: ['  ' + item.id] })],
+    }))
+    if (!vm.expanded.has(key)) continue
+    if (item.detail) rows.push(line(ui, item.detail, { wrap: 'wrap' }))
+    rows.push(line(ui, 'from ' + (item.origin.name ?? item.origin.sessionId) + ' · ' + formatAge(vm.now - item.createdAt), { dimColor: true, wrap: 'truncate-end' }))
+    if (item.origin.cwd !== vm.cwd) rows.push(line(ui, item.origin.cwd, { dimColor: true, wrap: 'truncate-start' }))
+    rows.push(actions(ui, [
+      ['p-work:' + item.id, 'Work on it here', h.workHere(item.id)],
+      ['p-open:' + item.id, 'Open its session', h.openSession(item.origin.sessionId, item.origin.cwd)],
+      ['p-done:' + item.id, 'Done', h.resolve(item.id)],
+    ]))
   }
-  const rows = []
-  for (const [n, items] of [...groups.values()].entries()) {
-    const { record, isOpen, sessionName } = items[0]
-    const mark = isOpen ? SESSION_MARK.open : SESSION_MARK.closed
-    const group = [
-      ui.Box({
-        flexDirection: 'column',
-        children: [
-          ui.Box({ flexDirection: 'row', children: [Text({ color: mark.color, children: [mark.icon + ' '] }), Text({ bold: true, wrap: 'truncate-end', children: [sessionName] })] }),
-          Text({ dimColor: true, children: ['  ' + (isOpen ? 'open' : 'closed ' + formatAge(vm.now - record.updatedAt))] }),
-        ],
-      }),
-    ]
-    for (const p of items) {
-      const key = 'p:' + p.ref
-      group.push(taskButton(ui, key, p.task, p.task.id, h.toggle(key)))
-      if (!vm.expanded.has(key)) continue
-      if (p.task.detail) group.push(line(ui, p.task.detail, { wrap: 'wrap' }))
-      if (record.cwd !== vm.cwd) group.push(line(ui, record.cwd, { dimColor: true, wrap: 'truncate-start' }))
-      group.push(actions(ui, [
-        ['p-work:' + p.ref, 'Work on it here', h.workHere(p.ref)],
-        ['p-open:' + p.ref, 'Open its session', h.openSession(record.sessionId, record.cwd)],
-        ['p-dismiss:' + p.ref, 'Dismiss', h.dismiss(p.ref)],
-      ]))
-    }
-    rows.push(ui.Box({ flexDirection: 'column', marginTop: n === 0 ? 0 : 1, children: group }))
-  }
-  if (!rows.length) rows.push(Text({ dimColor: true, children: ['Nothing left open.'] }))
+  if (!vm.pending.length) rows.push(Text({ dimColor: true, children: ['Nothing put off here.'] }))
   return box(ui, 'Pending', vm.scopeLabel, rows)
 }
 

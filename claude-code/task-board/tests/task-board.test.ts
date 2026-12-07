@@ -193,47 +193,79 @@ test('a finished task shows the git changes made while it ran', async ($, on) =>
   expect(await pane.find({ type: 'Text', text: '  1 modified · 1 added · +30 −4' })).toBeDefined()
 })
 
-test('the pending box shows other sessions\' open tasks in this repo, and Work on it here takes one', async ($, on) => {
-  const saved = new Map<string, any>([
-    ['board:old', record('old', REPO, [{ title: 'Add the endpoint', status: 'pending', detail: 'POST /orders' }, { title: 'Finished', status: 'done' }])],
-    ['board:elsewhere', record('elsewhere', DEVSPACE + '\\repos\\web', [{ title: 'Other repo task', status: 'pending' }])],
-  ])
-  const { calls } = stubSession(on, { saved, disk: fakeDisk({ [HERDR]: HERDR_FILE }) })
-  await start($)
+function item(id: string, cwd: string, title: string, extra: any = {}) {
+  return { id, title, createdAt: NOW - DAY, origin: { sessionId: 'old-session', cwd, name: 'Login work' }, ...extra }
+}
 
+test('defer puts a task off into the global pending list, and the box shows it', async ($, on) => {
+  const { saved } = stubSession(on, { disk: fakeDisk({ [HERDR]: HERDR_FILE }) })
+  await start($)
+  await $.tool.call({ tool: TOOL, ops: PLAN })
+  const answer = await $.tool.call({ tool: TOOL, ops: [{ op: 'defer', id: 'T3', detail: 'Needs the fixtures first.' }] })
+  const id = /deferred T3 as (P\w{4})/.exec(answer.result)![1]
+  expect(saved.get('pending:' + id)).toEqual({ id, title: 'Write tests', createdAt: NOW, origin: { sessionId: 'self', cwd: REPO, name: 'Build the task-board mod' }, detail: 'Needs the fixtures first.' })
+  expect(saved.get('board:self').tasks.map((t: any) => t.id)).toEqual(['T1', 'T2'])
+
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: 'Write tests' })).toBeDefined()
+  // The origin shows only when the item is expanded.
+  expect(await pane.find({ type: 'Text', text: /from Build the task-board mod/ })).toBeUndefined()
+  await pane.press({ key: 'p:' + id })
+  expect(await pane.find({ type: 'Text', text: '  from Build the task-board mod · now' })).toBeDefined()
+})
+
+test('pending follows the scope: a repo sees its own items, a devspace also sees its repos', async ($, on) => {
+  const saved = new Map<string, any>([
+    ['pending:P0001', item('P0001', REPO, 'Item of this repo')],
+    ['pending:P0002', item('P0002', DEVSPACE + '\\repos\\web', 'Item of another repo')],
+  ])
+  stubSession(on, { saved, disk: fakeDisk({ [HERDR]: HERDR_FILE }) })
+  await start($)
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'repo api' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'Add the endpoint' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'Finished' })).toBeUndefined()
-  expect(await pane.find({ type: 'Text', text: 'Other repo task' })).toBeUndefined()
-
-  await pane.press({ key: 'p:old:T1' })
-  await pane.press({ key: 'p-work:old:T1' })
-  expect(calls.filled[0]).toBe('Work on task T1 of the board: Add the endpoint. POST /orders')
-  expect(saved.get('board:self').tasks[0].title).toBe('Add the endpoint')
-  expect(await pane.find({ type: 'Text', text: 'Add the endpoint' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'Nothing left open.' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Item of this repo' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Item of another repo' })).toBeUndefined()
 })
 
-test('the pending box also shows open sessions, marked as open', async ($, on) => {
-  const saved = new Map<string, any>([['board:busy', record('busy', REPO, [{ title: 'Being done now', status: 'in_progress' }])]])
-  stubSession(on, { saved, disk: fakeDisk({ ...runningFile(123, 'busy', REPO) }) })
-  await start($)
-  const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'Being done now' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '  open' })).toBeDefined()
-})
-
-test('from a devspace, the pending box also shows its repos, and the tool lists them by ref', async ($, on) => {
-  const saved = new Map<string, any>([['board:old', record('old', DEVSPACE + '\\repos\\web', [{ title: 'Other repo task', status: 'pending' }])]])
+test('from a devspace the tool lists the pending items of its repos', async ($, on) => {
+  const saved = new Map<string, any>([['pending:P0002', item('P0002', DEVSPACE + '\\repos\\web', 'Item of another repo', { detail: 'Context here.' })]])
   stubSession(on, { saved, cwd: DEVSPACE, disk: fakeDisk({ [HERDR]: HERDR_FILE }) })
   await start($)
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'devspace pulso-devspace and its repos' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'Other repo task' })).toBeDefined()
-
   const answer = await $.tool.call({ tool: TOOL, ops: [{ op: 'list', scope: 'pending' }] })
-  expect(answer.result.split('\n')[0]).toBe('old:T1 ○ Other repo task (Old goal, closed)')
+  expect(answer.result.split('\n')[0]).toBe('P0002 Item of another repo — Context here.')
+})
+
+test('Work on it here takes an item into this board, and Done closes one', async ($, on) => {
+  const saved = new Map<string, any>([
+    ['pending:P0001', item('P0001', REPO, 'Add the endpoint', { detail: 'POST /orders' })],
+    ['pending:P0002', item('P0002', REPO, 'Old idea')],
+  ])
+  const { calls } = stubSession(on, { saved })
+  await start($)
+  const pane = await $.ui.mount(PANE)
+
+  await pane.press({ key: 'p:P0001' })
+  await pane.press({ key: 'p-work:P0001' })
+  expect(calls.filled[0]).toBe('Work on task T1 of the board: Add the endpoint. POST /orders')
+  expect(saved.has('pending:P0001')).toBe(false)
+  expect(saved.get('board:self').tasks[0].title).toBe('Add the endpoint')
+
+  await pane.press({ key: 'p:P0002' })
+  await pane.press({ key: 'p-done:P0002' })
+  expect(saved.has('pending:P0002')).toBe(false)
+  expect(await pane.find({ type: 'Text', text: 'Nothing put off here.' })).toBeDefined()
+})
+
+test('the field in the box adds an item by hand', async ($, on) => {
+  const { saved } = stubSession(on)
+  await start($)
+  const pane = await $.ui.mount(PANE)
+  await pane.input({ key: 'pending-new', text: 'Review the README later' })
+  const items = [...saved.entries()].filter(([k]) => k.startsWith('pending:')).map(([, v]) => v)
+  expect(items.map((i: any) => i.title)).toEqual(['Review the README later'])
+  expect(await pane.find({ type: 'Text', text: 'Review the README later' })).toBeDefined()
 })
 
 test('the sessions box puts this session first, then the rest by name, with diamond marks', async ($, on) => {

@@ -11,9 +11,10 @@ A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a
 │ ○ Write tests                        │
 ╰──────────────────────────────────────╯
 ╭ Pending  repo api ───────────────────╮
-│ Backup de MongoDB · 2d ago           │
-│ ○ Add the endpoint                   │
-│   [Work on it here] [Open its session] [Dismiss]
+│ Put something off for later ⏎ add    │
+│ ▪ Fix the login timeout  P7K2        │
+│   from Login work · 2d ago           │
+│   [Work on it here] [Open its session] [Done]
 ╰──────────────────────────────────────╯
 ╭ Sessions here  12 in this folder ────╮
 │ ◆ Mod de tareas                      │
@@ -28,12 +29,14 @@ A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a
 ## The three boxes
 
 - **Current session**: this session's plan, each task with its id (`T1`, `T2`...). Press a task to see its detail, its git changes (files modified, files added, lines `+`/`−` since the task started) and its tool calls.
-- **Pending**: unfinished tasks (`pending`, `in_progress` or `blocked`) of the other sessions, open (`◈`) or closed (`◇`). Which sessions count depends on where this session runs:
-  - in a code repo (`<devspace>/repos/<name>`): that repo only;
-  - in a devspace (a folder named `*-devspace`, or with `.claude/devspace.config.json`): the devspace and its repos;
-  - anywhere else: the whole workspace, from herdr's workspaces (`~/.config/herdr-app/shared.json`).
+- **Pending**: one global list of work put off for later. It does not hold the tasks of other sessions. An item enters it in two ways: Claude puts a task off with `defer` (for example when you say "leave this for later"), or you type it in the field at the top of the box. An item stays until someone takes it or marks it done.
 
-  A pending task has three actions. **Work on it here** copies it into this board, hides it from Pending and writes it into the prompt. **Open its session** resumes that session. **Dismiss** hides the task.
+  Each item keeps where it came from: the session, its folder and a short context. The box shows that origin only when you expand the item, so you can open that session to read the full context. Which items show depends on where this session runs:
+  - in a code repo (`<devspace>/repos/<name>`): the items put off in that repo;
+  - in a devspace (a folder named `*-devspace`, or with `.claude/devspace.config.json`): the items of the devspace and of its repos;
+  - anywhere else: every item of the workspace, from herdr's workspaces (`~/.config/herdr-app/shared.json`).
+
+  An item has three actions. **Work on it here** moves it into this board and writes it into the prompt. **Open its session** resumes the session it came from. **Done** closes it.
 - **Sessions here**: every session opened from this exact folder. This session is always first, and the others follow by name, so the list never jumps. Each session is a two-line card with a blank row between cards: its name, then its progress and state. Diamonds mark the state, so sessions never look like the task circles: `◆` this session, `◈` open, `◇` closed. A closed session has three actions. **Resume here** loads it in this view. **Open in new tab** opens a herdr tab (or a Windows Terminal tab outside herdr) that runs `claude --resume <id>`. **Delete** removes its transcript, after you confirm.
 
 One line above the prompt shows the current task, its phase and what Claude runs now. Press it, or type `/board`, to open the pane with the keyboard.
@@ -48,9 +51,10 @@ Claude changes the board with small operations, like a CLI, and never rewrites t
 | `update` | `id`, `status?`, `phase?`, `detail?`, `note?`, `title?` | Changes only the fields sent. |
 | `remove` | `id` | Removes a task. Ids are never reused. |
 | `goal` | `goal` | Sets the one-line goal. |
-| `list` | `scope`: `mine` or `pending` | Lists this board, or the pending tasks of other sessions with refs like `a1b2c3d4:T2`. |
-| `take` | `id` (a ref) | Copies a pending task into this board and hides it from Pending. |
-| `dismiss` | `id` (a ref) | Hides a pending task. |
+| `list` | `scope`: `mine` or `pending` | Lists this board, or the pending items in scope with ids like `P7K2`. |
+| `defer` | `id?`, `title?`, `detail?` | Puts work off: a task of this board (it leaves the board) or a new item. `detail` holds the context for a later session. The same title from the same session answers the existing id. |
+| `take` | `id` (`P...`) | Moves a pending item into this board. |
+| `resolve` | `id` (`P...`) | Closes a pending item. |
 
 Every answer ends with the board, so Claude always knows the ids.
 
@@ -64,7 +68,8 @@ Every answer ends with the board, so Claude always knows the ids.
 
 - Each session keeps one record in the mod's `$.store` (`~/.claude/plugins/store/`), under `board:<session id>`: its folder, name, goal and tasks. A session writes only its own record, and each write replaces it, so the same board sent twice gives the same record.
 - Running sessions come from Claude Code's `~/.claude/sessions/<pid>.json`. Session names come from the transcripts in `~/.claude/projects/<folder>/` (the name you set, else the AI title).
-- The boxes refresh every 3 seconds. Records older than 30 days are deleted.
+- Each pending item is its own key, `pending:<id>`, so sessions never overwrite each other's items. Items stay until someone takes them or marks them done.
+- The boxes refresh every 3 seconds. Board records older than 30 days are deleted.
 - Git numbers come from `git diff` of each working copy the task touched, measured from a snapshot taken when the task started. Changes that another program makes in the same copy during the task count too.
 
 ## Load
