@@ -1,0 +1,8 @@
+{
+  "name": "task-board",
+  "version": "0.1.0",
+  "description": "Live task board above the prompt: Claude's plan, each task's status and phase, and what it runs now",
+  "author": { "name": "krlosjortiz" },
+  "license": "MIT",
+  "keywords": ["mod", "tasks", "plan", "todo", "status"]
+}

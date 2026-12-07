@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "aa",
+  "version": "0.1.0",
+  "description": "automata: closed-loop agent workflow for personal repos. Agents build, verify and correct until the behavior matches the spec; the human reviews functionality only. Forked from pstack by Lauren Tan.",
+  "author": {
+    "name": "Carlos J. Ortiz"
+  },
+  "license": "MIT",
+  "keywords": [
+    "automata",
+    "workflow",
+    "verification",
+    "principles",
+    "subagents"
+  ]
+}

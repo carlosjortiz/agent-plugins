@@ -1,0 +1,29 @@
+{
+  "description": "Activate aa:mode in every session that loads automata, and hand aa:agent subagents the mode file path.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf 'automata mode is active for this session. Before your first reply, read %s/skills/mode/SKILL.md in full and follow it as if the user had run /aa:mode. Its relative links resolve from that folder.\\n' \"${CLAUDE_PLUGIN_ROOT}\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "^aa:agent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '{\"hookSpecificOutput\":{\"hookEventName\":\"SubagentStart\",\"additionalContext\":\"automata mode file: %s/skills/mode/SKILL.md\"}}\\n' \"${CLAUDE_PLUGIN_ROOT}\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

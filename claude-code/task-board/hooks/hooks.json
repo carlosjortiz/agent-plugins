@@ -1,0 +1,4 @@
+{
+  "description": "task-board hooks module",
+  "modules": ["./register.js"]
+}
