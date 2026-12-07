@@ -121,6 +121,8 @@ test('the view finds this session by the focused terminal, with pending items an
   assert.equal(v.current.name, 'Live work title')
   assert.deepEqual(v.pending.map((p) => p.title), ['Later'])
   assert.equal(v.pending[0].isOpen, false)
+  // Each item says the place it belongs to, so the panel can group the items by place.
+  assert.equal(v.pending[0].place.name, path.basename(w.project))
   assert.deepEqual(v.sessions.map((s) => s.name), ['Live work title', 'Old work'])
   assert.equal(v.sessions[0].running.status, 'busy')
   assert.deepEqual([v.sessions[1].done, v.sessions[1].total], [0, 0])

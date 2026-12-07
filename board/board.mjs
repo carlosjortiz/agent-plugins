@@ -80,6 +80,12 @@ export function placeOf(dir) {
   return { ...place, name }
 }
 
+// The place a pending item belongs to: { node, name }, for the panel's groups.
+function placeName(item) {
+  const p = placeOf(item.origin.home ?? item.origin.cwd)
+  return { node: p.node, name: p.name }
+}
+
 // The stored pending items that belong inside `scope`.
 function pendingAt(root, scope) {
   return pendingInScope(listPending(root).filter((it) => it?.id && it.origin?.cwd), scope)
@@ -206,10 +212,11 @@ export function view(root, cwd, terminal) {
   const byId = new Map(records.map((r) => [r.sessionId, r]))
   return {
     now,
-    scope: { level: place.level, name: place.name },
+    scope: { level: place.level, name: place.name, node: place.node },
     current: current ? { ...current, name: sessions.find((s) => s.id === current.sessionId)?.name ?? current.goal } : null,
     pending: pendingAt(root, place.scope).map((it) => ({
       ...it,
+      place: placeName(it),
       isOpen: running.has(it.origin.sessionId),
       terminal: running.has(it.origin.sessionId) ? records.find((r) => r.sessionId === it.origin.sessionId)?.terminal ?? null : null,
     })),
