@@ -1,6 +1,6 @@
 # task-board
 
-A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a pane on the right with three rounded boxes. It opens when the session starts, at about 15% of the terminal width in fullscreen, with the transcript's background.
+A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a pane on the right with three rounded boxes that fill it from top to bottom: Current session (30% of the height), Pending (30%) and Sessions here (40%). The pane opens when the session starts, at about 15% of the terminal width in fullscreen, with the transcript's background. Each box has its title in its top border and its own scroll: the wheel moves only the box under the pointer, and `↑ n` / `↓ n more` in the bottom border say what is hidden.
 
 ```
 ╭ Current session  Mod de tareas · 1/3 ╮
@@ -29,7 +29,7 @@ A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a
 ## The three boxes
 
 - **Current session**: this session's plan, each task with its id (`T1`, `T2`...). Press a task to see its detail, its git changes (files modified, files added, lines `+`/`−` since the task started) and its tool calls.
-- **Pending**: one global list of work put off for later. It does not hold the tasks of other sessions. An item enters it in two ways: Claude puts a task off with `defer` (for example when you say "leave this for later"), or you type it in the field at the top of the box. An item stays until someone takes it or marks it done.
+- **Pending in <name>**: one global list of work put off for later, where `<name>` is the repo, the devspace or the workspace it covers. It does not hold the tasks of other sessions. An item enters it when Claude puts work off with `defer`, for example when you say "leave this for later". An item stays until someone takes it or marks it done. When the list is empty, the box says so in one line.
 
   Each item keeps where it came from: the session, its folder and a short context. The box shows that origin only when you expand the item, so you can open that session to read the full context. Which items show depends on where this session runs:
   - in a code repo (`<devspace>/repos/<name>`): the items put off in that repo;
@@ -37,7 +37,7 @@ A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview.md): a
   - anywhere else: every item of the workspace, from herdr's workspaces (`~/.config/herdr-app/shared.json`).
 
   An item has three actions. **Work on it here** moves it into this board and writes it into the prompt. **Open its session** resumes the session it came from. **Done** closes it.
-- **Sessions here**: every session opened from this exact folder. This session is always first, and the others follow by name, so the list never jumps. Each session is a two-line card with a blank row between cards: its name, then its progress and state. Diamonds mark the state, so sessions never look like the task circles: `◆` this session, `◈` open, `◇` closed. A closed session has three actions. **Resume here** loads it in this view. **Open in new tab** opens a herdr tab (or a Windows Terminal tab outside herdr) that runs `claude --resume <id>`. **Delete** removes its transcript, after you confirm.
+- **Sessions here**: every interactive session opened from this exact folder. This session is always first, and the others follow by start date, newest first, so a session that works never jumps. `claude -p` runs are left out. Each session is a two-line card with a blank row between cards: its name (the name you set, else the AI title, else its last prompt), then its progress and state. Diamonds mark the state, so sessions never look like the task circles: `◆` this session, `◈` open, `◇` closed. Tasks and pending items are cards too, so the selection bar looks the same in the three boxes.
 
 One line above the prompt shows the current task, its phase and what Claude runs now. Press it, or type `/board`, to open the pane with the keyboard.
 
@@ -59,6 +59,8 @@ Claude changes the board with small operations, like a CLI, and never rewrites t
 Every answer ends with the board, so Claude always knows the ids.
 
 ## Keys
+
+- The vertical line at the left of the pane is the edge of the dock. Claude Code draws it, and the mods API has no option to hide it or change its color.
 
 - `Tab` or the arrows move between rows. `Enter` presses one. `Esc` goes back to the prompt.
 - `ctrl+x` then `x` closes the pane. `ctrl+x` then an arrow resizes it. A size you set this way wins over the 15%, in this session and the next ones.

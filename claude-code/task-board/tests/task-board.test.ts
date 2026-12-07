@@ -222,7 +222,7 @@ test('pending follows the scope: a repo sees its own items, a devspace also sees
   stubSession(on, { saved, disk: fakeDisk({ [HERDR]: HERDR_FILE }) })
   await start($)
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'repo api' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Pending in api' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: 'Item of this repo' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: 'Item of another repo' })).toBeUndefined()
 })
@@ -232,7 +232,7 @@ test('from a devspace the tool lists the pending items of its repos', async ($, 
   stubSession(on, { saved, cwd: DEVSPACE, disk: fakeDisk({ [HERDR]: HERDR_FILE }) })
   await start($)
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'devspace pulso-devspace and its repos' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Pending in pulso-devspace' })).toBeDefined()
   const answer = await $.tool.call({ tool: TOOL, ops: [{ op: 'list', scope: 'pending' }] })
   expect(answer.result.split('\n')[0]).toBe('P0002 Item of another repo — Context here.')
 })
@@ -255,26 +255,26 @@ test('Work on it here takes an item into this board, and Done closes one', async
   await pane.press({ key: 'p:P0002' })
   await pane.press({ key: 'p-done:P0002' })
   expect(saved.has('pending:P0002')).toBe(false)
-  expect(await pane.find({ type: 'Text', text: 'Nothing put off here.' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /^Nothing put off for later/ })).toBeDefined()
 })
 
-test('the field in the box adds an item by hand', async ($, on) => {
-  const { saved } = stubSession(on)
+test('an empty Pending shows one text, and no field', async ($, on) => {
+  stubSession(on)
   await start($)
   const pane = await $.ui.mount(PANE)
-  await pane.input({ key: 'pending-new', text: 'Review the README later' })
-  const items = [...saved.entries()].filter(([k]) => k.startsWith('pending:')).map(([, v]) => v)
-  expect(items.map((i: any) => i.title)).toEqual(['Review the README later'])
-  expect(await pane.find({ type: 'Text', text: 'Review the README later' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Nothing put off for later. Tell Claude to leave something for later.' })).toBeDefined()
+  expect(await pane.find({ type: 'Input' })).toBeUndefined()
 })
 
-test('the sessions box puts this session first, then the rest by name, with diamond marks', async ($, on) => {
+test('the sessions box puts this session first, then the newest, and hides claude -p runs', async ($, on) => {
   const dir = transcripts(REPO)
+  const at = (iso: string, rest: string) => '{"type":"mode","timestamp":"' + iso + '","entrypoint":"cli"}\n' + rest + '\n'
   const disk = fakeDisk({
-    [dir + '\\self.jsonl']: { text: '{"type":"ai-title","aiTitle":"Zeta work"}\n', mtimeMs: NOW - 9 * DAY },
-    [dir + '\\b.jsonl']: { text: '{"type":"ai-title","aiTitle":"beta"}\n', mtimeMs: NOW },
-    [dir + '\\a.jsonl']: { text: '{"type":"custom-title","customTitle":"Alpha"}\n', mtimeMs: NOW - 2 * DAY },
-    [dir + '\\o.jsonl']: { text: '{"type":"ai-title","aiTitle":"Open one"}\n', mtimeMs: NOW - 5 * DAY },
+    [dir + '\\self.jsonl']: { text: at('2026-01-01T00:00:00Z', '{"type":"ai-title","aiTitle":"Zeta work"}'), mtimeMs: NOW },
+    [dir + '\\b.jsonl']: { text: at('2026-03-01T00:00:00Z', '{"type":"ai-title","aiTitle":"beta"}'), mtimeMs: NOW - 9 * DAY },
+    [dir + '\\a.jsonl']: { text: at('2026-02-01T00:00:00Z', '{"type":"custom-title","customTitle":"Alpha"}'), mtimeMs: NOW - 2 * DAY },
+    [dir + '\\o.jsonl']: { text: at('2026-04-01T00:00:00Z', '{"type":"last-prompt","lastPrompt":"Open one, with no title"}'), mtimeMs: NOW },
+    [dir + '\\p.jsonl']: { text: '{"type":"mode","timestamp":"2026-05-01T00:00:00Z","entrypoint":"sdk-cli"}\n{"type":"last-prompt","lastPrompt":"A test run"}\n' },
     ...runningFile(7, 'o', REPO),
   })
   stubSession(on, { disk })
@@ -282,15 +282,44 @@ test('the sessions box puts this session first, then the rest by name, with diam
 
   const pane = await $.ui.mount(PANE)
   const drawn = JSON.stringify(await pane.drawn())
-  const order = ['Zeta work', 'Alpha', 'beta', 'Open one'].map((n) => drawn.indexOf('"' + n + '"'))
+  const order = ['Zeta work', 'Open one, with no title', 'beta', 'Alpha'].map((n) => drawn.indexOf('"' + n + '"'))
   expect(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1]))).toBe(true)
+  expect(drawn.includes('A test run')).toBe(false)
+  expect(await pane.find({ type: 'Text', text: 'Sessions here' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '  this session' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '  open' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '  closed 2d ago' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '◆ ' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '◈ ' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '◇ ' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /●|○/ })).toBeUndefined()
+})
+
+test('the boxes take 30%, 30% and 40% of the pane, with the title in the top border', async ($, on) => {
+  stubSession(on)
+  await start($)
+  const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 40 } } })
+  const tree: any = await pane.drawn()
+  expect(tree.children.map((c: any) => c.props.height)).toEqual([12, 12, 16])
+  expect(await pane.find({ type: 'Text', text: '╭─ ' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Current session' })).toBeDefined()
+})
+
+test('the wheel scrolls only the box under the pointer', async ($, on) => {
+  const dir = transcripts(REPO)
+  const files: Record<string, { text: string; mtimeMs?: number }> = {}
+  for (let i = 0; i < 12; i++) files[dir + '\\s' + i + '.jsonl'] = { text: '{"type":"mode","timestamp":"2026-01-' + String(10 + i) + 'T00:00:00Z","entrypoint":"cli"}\n{"type":"ai-title","aiTitle":"Session ' + i + '"}\n' }
+  stubSession(on, { disk: fakeDisk(files) })
+  await start($)
+  const small = { ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 30 } } }
+  const pane = await $.ui.mount(small)
+  expect(await pane.find({ type: 'Text', text: 'Session 11' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /↓ \d+ more/ })).toBeDefined()
+
+  // The sessions box starts at row 18 (9 + 9). A wheel tick over it moves that box only.
+  await $.ui.scroll({ component: 'Pane', requestId: 'task-board', offset: 0, by: 3, bodyRows: 30, contentRows: 30, origin: { kind: 'person' }, pointer: { column: 2, row: 20 } })
+  expect(await pane.find({ type: 'Text', text: 'Session 11' })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: /↑ 3/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'No plan yet.' })).toBeDefined()
 })
 
 test('a closed session can be resumed, opened in a tab, or deleted', async ($, on) => {

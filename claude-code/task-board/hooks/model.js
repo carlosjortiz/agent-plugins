@@ -307,23 +307,31 @@ export function projectDirName(cwd) {
 
 // ---------- sessions ----------
 
-// Read the newest titles from transcript lines. `prev` holds what an earlier read found.
+// Read what the session list needs from transcript lines: the titles (newest wins), the last prompt,
+// how the session was started (`sdk-cli` for a `claude -p` run) and when (the first timestamp).
+// `prev` holds what an earlier read of the same file found.
 export function parseTitles(text, prev = {}) {
   const out = { ...prev }
+  const field = (line, name) => {
+    // A JSON string value: any character but a quote or a backslash, or a backslash and the next character.
+    const m = new RegExp('"' + name + '":"((?:[^"\\\\]|\\\\.)*)"').exec(line)
+    return m ? JSON.parse('"' + m[1] + '"') : undefined
+  }
   for (const line of text.split('\n')) {
-    if (line.includes('"type":"custom-title"')) {
-      const m = /"customTitle":"((?:[^"\\]|\\.)*)"/.exec(line)
-      if (m) out.custom = JSON.parse('"' + m[1] + '"')
-    } else if (line.includes('"type":"ai-title"')) {
-      const m = /"aiTitle":"((?:[^"\\]|\\.)*)"/.exec(line)
-      if (m) out.ai = JSON.parse('"' + m[1] + '"')
+    if (out.startedAt === undefined) {
+      const ts = field(line, 'timestamp')
+      if (ts) out.startedAt = Date.parse(ts)
     }
+    if (out.entrypoint === undefined) out.entrypoint = field(line, 'entrypoint')
+    if (line.includes('"type":"custom-title"')) out.custom = field(line, 'customTitle') ?? out.custom
+    else if (line.includes('"type":"ai-title"')) out.ai = field(line, 'aiTitle') ?? out.ai
+    else if (line.includes('"type":"last-prompt"')) out.prompt = field(line, 'lastPrompt') ?? out.prompt
   }
   return out
 }
 
 export function sessionName(titles, running, record, id) {
-  return titles?.custom || (running?.nameSource === 'user' ? running.name : null) || titles?.ai || record?.goal || running?.name || id.slice(0, 8)
+  return titles?.custom || (running?.nameSource === 'user' ? running.name : null) || titles?.ai || record?.goal || (titles?.prompt ? clip(titles.prompt, 60) : null) || running?.name || id.slice(0, 8)
 }
 
 // ---------- git per task ----------

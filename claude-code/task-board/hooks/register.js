@@ -13,7 +13,7 @@ import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, locate, normalizeBoard, normPath, parentDir,
   parseTitles, pendingInScope, projectDirName, sessionName, snapshotOf, summarize, writtenFile, DAY,
 } from './model.js'
-import { currentBox, pendingBox, sessionsBox } from './view.js'
+import { drawPane } from './view.js'
 
 const PANE = 'task-board'
 const FULL_TOOL = 'mcp__task-board__board'
@@ -81,7 +81,10 @@ let titles = new Map()
 let liveStats = new Map()
 let activity = null
 let expanded = new Set()
-let showAllSessions = false
+// Each box's first shown row, moved by the wheel over that box; where the boxes sat at the last draw.
+let offsets = { current: 0, pending: 0, sessions: 0 }
+let boxes = []
+let lastBox = 'current'
 let paneShown = false
 let terminalColumns = null
 
@@ -186,10 +189,14 @@ async function loadHere($) {
   for (const entry of entries) {
     const id = entry.name.slice(0, -'.jsonl'.length)
     if (budget > 0) budget -= await scanTitles($, id, dir + '\\' + entry.name, entry.size, budget)
-    list.push({ id, mtimeMs: entry.mtimeMs, running: running.get(id) ?? null, record: byId.get(id) ?? null, name: sessionName(titles.get(id)?.found, running.get(id), byId.get(id), id) })
+    const found = titles.get(id)?.found
+    // A `claude -p` run is not a session to come back to, so the list leaves it out.
+    if (found?.entrypoint === 'sdk-cli' && id !== self.sessionId) continue
+    list.push({ id, startedAt: found?.startedAt ?? entry.mtimeMs, mtimeMs: entry.mtimeMs, running: running.get(id) ?? null, record: byId.get(id) ?? null, name: sessionName(found, running.get(id), byId.get(id), id) })
   }
   const rank = (s) => (s.id === self.sessionId ? 0 : 1)
-  here = list.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  // By start date, so a session that works does not jump: this session first, then the newest.
+  here = list.sort((a, b) => rank(a) - rank(b) || b.startedAt - a.startedAt)
 }
 
 async function refresh($) {
@@ -323,10 +330,6 @@ async function resolvePending($, id) {
   await runOps($, [{ op: 'resolve', id }])
 }
 
-async function addPending($, text) {
-  if (text.trim()) await runOps($, [{ op: 'defer', title: text.trim() }])
-}
-
 // Take a pending item into this board and put it in the prompt, ready to send.
 async function workHere($, id) {
   const result = await runOps($, [{ op: 'take', id }])
@@ -335,13 +338,12 @@ async function workHere($, id) {
   await $.prompt.fill({ text: 'Work on task ' + task.id + ' of the board: ' + task.title + (task.detail ? '. ' + task.detail : ''), mode: 'replace' })
 }
 
-function scopeLabel() {
+// The name of what Pending covers: the repo, the devspace, or the workspace.
+function scopeName() {
   const p = self.place
   if (!p) return ''
-  const last = (path) => path.split('\\').pop()
-  if (p.level === 'repo') return 'repo ' + last(p.node)
-  if (p.level === 'devspace') return 'devspace ' + last(p.node) + ' and its repos'
-  return p.workspace ? 'workspace ' + p.workspace : 'this folder'
+  if (p.level === 'workspace' && p.workspace) return p.workspace
+  return p.node.split('\\').pop()
 }
 
 export function register(on) {
@@ -433,6 +435,9 @@ export function register(on) {
     const ui = $.ui.resolve(e)
     const vm = {
       now: await $.clock.now(),
+      width: e.props.bodyColumns,
+      height: e.props.scroll.bodyRows,
+      offsets,
       sessionId: self.sessionId,
       cwd: self.cwd,
       selfName: nameOf(self.sessionId),
@@ -441,10 +446,8 @@ export function register(on) {
       expanded,
       liveStats,
       pending: pendingHere(),
-      scopeLabel: scopeLabel(),
+      scopeName: scopeName(),
       here,
-      showAllSessions,
-      nameOf,
     }
     const h = {
       toggle: (key) => async () => {
@@ -452,18 +455,27 @@ export function register(on) {
         else expanded.add(key)
         $.ui.invalidate('ui.render')
       },
-      toggleAllSessions: () => {
-        showAllSessions = !showAllSessions
-        $.ui.invalidate('ui.render')
-      },
       workHere: (id) => () => workHere($, id),
       openSession: (id, cwd) => () => (normPath(cwd) === normPath(self.cwd) ? resumeHere($, id) : openTab($, id, cwd, nameOf(id))),
       resolve: (id) => () => resolvePending($, id),
-      addPending: (text) => addPending($, text),
       resumeHere: (id) => () => resumeHere($, id),
       openTab: (id, cwd, name) => () => openTab($, id, cwd, name),
       deleteSession: (id, name) => () => deleteSession($, id, name),
     }
-    return ui.Box({ flexDirection: 'column', children: [currentBox(ui, vm, h), pendingBox(ui, vm, h), sessionsBox(ui, vm, h)] })
+    const drawn = drawPane(ui, vm, h)
+    boxes = drawn.boxes
+    return drawn.tree
+  })
+
+  // The wheel scrolls the box under the pointer, never the whole pane. Keys scroll the box the wheel used last.
+  on('ui.scroll', { requestId: PANE }, async ($, e) => {
+    const row = e.pointer?.row
+    const box = (row !== undefined ? boxes.find((b) => row >= b.top && row < b.top + b.height) : null) ?? boxes.find((b) => b.name === lastBox)
+    if (!box) return {}
+    lastBox = box.name
+    const step = Math.sign(e.by) * Math.max(1, Math.abs(Math.round(e.by)))
+    offsets = { ...offsets, [box.name]: Math.min(box.max, Math.max(0, box.offset + step)) }
+    $.ui.invalidate('ui.render')
+    return {}
   })
 }
