@@ -40,7 +40,7 @@ function fakeDisk(files: Record<string, { text: string; mtimeMs?: number }>) {
   return new Map(Object.entries(files).map(([p, f]) => [key(p), { text: f.text, mtimeMs: f.mtimeMs ?? NOW, name: p.split('\\').pop()! }]))
 }
 
-type Opts = { cwd?: string; id?: string; disk?: Map<string, any>; saved?: Map<string, any>; diffs?: any[][]; env?: Record<string, string> }
+type Opts = { cwd?: string; id?: string | { current: string }; disk?: Map<string, any>; saved?: Map<string, any>; diffs?: any[][]; env?: Record<string, string> }
 
 function stubSession(on: any, opts: Opts = {}) {
   const clock = mock.clock(on, { now: NOW })
@@ -61,7 +61,8 @@ function stubSession(on: any, opts: Opts = {}) {
     return { value: undefined }
   })
   on('store.keys', () => ({ value: [...saved.keys()] }))
-  on('session.id', () => ({ value: opts.id ?? 'self' }))
+  // `id` can be an object, so a test can move the session to another id the way /clear or /resume does.
+  on('session.id', () => ({ value: typeof opts.id === 'object' ? opts.id.current : opts.id ?? 'self' }))
   on('session.cwd', () => ({ value: cwd }))
   on('fs.read', ($: any, e: any) => {
     const file = disk.get(key(e.path))
@@ -374,4 +375,26 @@ test('the band shows the current task in one line and opens the pane', async ($,
   expect(await band.find({ type: 'Text', text: ' coding · searching ui.open' })).toBeDefined()
   await band.press({ key: 'open-board' })
   expect(calls.opened.at(-1).focus).toBe(true)
+})
+
+test('after /clear or /resume the board follows the new session id, without the settings hook event', async ($, on) => {
+  const id = { current: 'first' }
+  const saved = new Map<string, any>([['board:resumed', record('resumed', REPO, [{ title: 'Resumed task', status: 'pending' }])]])
+  const { clock } = stubSession(on, { id, saved })
+  await start($)
+  await $.tool.call({ tool: TOOL, ops: [{ op: 'add', title: 'First task' }] })
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: 'First task' })).toBeDefined()
+
+  // The conversation moves to another session id. The timer notices it and loads that board.
+  id.current = 'resumed'
+  await clock.advance(3000)
+  expect(await pane.find({ type: 'Text', text: 'Resumed task' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'First task' })).toBeUndefined()
+
+  // A board call right after the move writes to the new session, never to the old one.
+  id.current = 'cleared'
+  await $.tool.call({ tool: TOOL, ops: [{ op: 'add', title: 'After clear' }] })
+  expect(saved.get('board:cleared').tasks.map((t: any) => t.title)).toEqual(['After clear'])
+  expect(saved.get('board:first').tasks.map((t: any) => t.title)).toEqual(['First task'])
 })

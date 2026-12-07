@@ -346,6 +346,15 @@ function scopeName() {
   return p.node.split('\\').pop()
 }
 
+// /clear, /resume and /branch move the conversation to another session id. The settings hook event for
+// that (classic.SessionStart) does not reach this mod where the built-in guard cc-plugin-sec-default runs,
+// so the mod checks the id itself. Returns true when it loaded another session.
+async function followSession($) {
+  if ((await $.session.id()) === self.sessionId) return false
+  await loadSelf($)
+  return true
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     await loadSelf($)
@@ -355,16 +364,10 @@ export function register(on) {
       // Open once a render has told us the terminal's width. Then keep the boxes current.
       $.clock.every(REFRESH_MS, async () => {
         if (!paneShown && terminalColumns) await openPane($, false)
-        await refresh($)
+        if (!(await followSession($))) await refresh($)
         await refreshLiveStats($)
       })
     }
-    return next(e)
-  })
-
-  // /clear, /resume and /branch move to another session id.
-  on('classic.SessionStart', { source: ['clear', 'resume', 'fork'] }, async ($, e, next) => {
-    await loadSelf($)
     return next(e)
   })
 
@@ -378,6 +381,7 @@ export function register(on) {
 
   on('tool.call', async ($, e, next) => {
     if (e.tool === FULL_TOOL) {
+      await followSession($)
       const result = await runOps($, e.ops)
       if (result.error) return { result: 'Nothing changed. ' + result.error + '.' }
       return { result: [...result.lines, '', formatBoard(mine ?? { goal: '', tasks: [] })].join('\n') }
