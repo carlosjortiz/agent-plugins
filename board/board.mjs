@@ -2,13 +2,13 @@
 // board: a task board for coding agents, kept as plain files in ~/.agent-board and shown by the herdr "Tasks" panel.
 //
 // Usage (the session comes from $CLAUDE_CODE_SESSION_ID, or --session <id>):
-//   board goal "<text>" [--same]      a new goal opens a new group; --same renames the current one
-//   board add "<title>" [--status s] [--phase p] [--detail d] [--before T2] [--group G1]
-//   board update T2 [--status s] [--phase p] [--detail d] [--note n] [--title t]
-//   board start T2 [--phase p]      board done T2 [--detail d]
-//   board block T2 --note "<what decision or thing it waits for>"      board fail T2 --note "<why it failed>"
-//   board remove T2                 board list                      board pending
-//   board defer [T3] [--title t] [--detail "<context for a later session>"]
+//   board goal "<text>" [--same]      a new goal opens a new group (TA, TB...); --same renames the current one
+//   board add "<title>" [--status s] [--phase p] [--detail d] [--before TA2] [--group TA]   prints its id: TB1 is group TB's first task
+//   board update TA2 [--status s] [--phase p] [--detail d] [--note n] [--title t]
+//   board start TA2 [--phase p]      board done TA2 [--detail d]
+//   board block TA2 --note "<what decision or thing it waits for>"      board fail TA2 --note "<why it failed>"
+//   board remove TA2                 board list                      board pending
+//   board defer [TA3] [--title t] [--detail "<context for a later session>"]
 //   board take P7K2                 board resolve P7K2
 //   board ops '<json list of operations>'
 // For programs:
@@ -103,7 +103,7 @@ function newPendingId(now, taken) {
 // ---------- the board of one session ----------
 
 function freshRecord(sessionId, cwd) {
-  return { sessionId, agent: process.env.CLAUDECODE ? 'claude-code' : process.env.AGENT_BOARD_AGENT || null, terminal: null, cwd, updatedAt: 0, goal: '', nextId: 1, tasks: [], activity: null }
+  return { sessionId, agent: process.env.CLAUDECODE ? 'claude-code' : process.env.AGENT_BOARD_AGENT || null, terminal: null, cwd, updatedAt: 0, goal: '', tasks: [], activity: null }
 }
 
 // Read, change and write a session's board under its lock. `change` returns what to print.
@@ -112,6 +112,7 @@ function withBoard(root, sessionId, cwd, change) {
   return withLock(file, () => {
     const stored = readJson(file)
     const record = stored ? { ...stored, ...normalizeBoard(stored) } : freshRecord(sessionId, cwd)
+    delete record.nextId // one counter per group now (normalizeBoard)
     if (!record.cwd) record.cwd = cwd
     if (process.env.HC_TERMINAL_ID) record.terminal = process.env.HC_TERMINAL_ID
     const out = change(record)

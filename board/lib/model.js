@@ -6,31 +6,64 @@ export const PHASES = ['planning', 'researching', 'coding', 'testing', 'reviewin
 export const DAY = 24 * 60 * 60 * 1000
 
 // ---------- the board: groups of tasks with stable ids, changed by small operations ----------
-//   Board = { goal, nextId, nextGroup, groups: Group[], tasks: Task[] }
-//   Group = { id: 'G<n>', goal, createdAt }        one per request; the last one is the current group
-//   Task  = { id: 'T<n>', group: 'G<n>', title, status, phase?, detail?, note?, startedAt?, endedAt?, ops: Op[], git? }
-//   Ids are never reused, so 'T3' names the same task for the whole session, whatever its group.
+//   Board = { goal, nextGroup, groups: Group[], tasks: Task[] }
+//   Group = { id: 'TA', goal, createdAt, nextTask }   one per request ('TA', 'TB' ... 'TZ', 'TAA'); the last one is the current group
+//   Task  = { id: 'TA1', group: 'TA', title, status, phase?, detail?, note?, startedAt?, endedAt?, ops: Op[], git? }
+//   A task's id is its group's id and its number in the group. Ids are never reused, so 'TB2'
+//   names the same task for the whole session.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
 export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
+const GROUP_ID = /^T[A-Z]+$/
 
-// Give old records (lists without ids) their ids, and make sure nextId is past every id.
-// A board saved before groups gets one group, G1, with its goal and all its tasks.
+// The n-th group's id: 1 -> 'TA', 26 -> 'TZ', 27 -> 'TAA'.
+export function groupId(n) {
+  let letters = ''
+  for (; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters
+  return 'T' + letters
+}
+
+// 'TA' -> 1, 'TAA' -> 27: the inverse of groupId.
+function groupNumber(id) {
+  return [...id.slice(1)].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0)
+}
+
+// A group's next task id, counted in that group.
+function nextTaskId(group) {
+  return group.id + group.nextTask++
+}
+
+// Bring a stored board to the current shape. Tasks without ids get them. A board saved before
+// groups gets one group with its goal and all its tasks. A board saved with numbered ids
+// (G1, T7) gets letter ids: its groups in order, each one's tasks numbered from 1.
 export function normalizeBoard(stored) {
   const tasks = (stored?.tasks ?? []).map((t) => ({ ops: [], ...t }))
-  const used = tasks.map((t) => Number(/^T(\d+)$/.exec(t.id ?? '')?.[1] ?? 0))
-  let next = Math.max(stored?.nextId ?? 1, Math.max(0, ...used) + 1)
-  for (const t of tasks) if (!t.id) t.id = 'T' + next++
   let groups = Array.isArray(stored?.groups) ? stored.groups.map((g) => ({ ...g })) : []
   if (!groups.length && (tasks.length || stored?.goal)) {
-    groups = [{ id: 'G1', goal: stored?.goal ?? '', createdAt: Math.min(...tasks.map((t) => t.startedAt ?? Infinity), stored?.updatedAt ?? Infinity, Date.now()) }]
+    groups = [{ id: groupId(1), goal: stored?.goal ?? '', createdAt: Math.min(...tasks.map((t) => t.startedAt ?? Infinity), stored?.updatedAt ?? Infinity, Date.now()) }]
   }
   const last = groups[groups.length - 1]
   for (const t of tasks) if (!t.group || !groups.some((g) => g.id === t.group)) t.group = last?.id
-  const usedGroups = groups.map((g) => Number(/^G(\d+)$/.exec(g.id)?.[1] ?? 0))
-  const nextGroup = Math.max(stored?.nextGroup ?? 1, Math.max(0, ...usedGroups) + 1)
-  return { goal: last?.goal ?? '', nextId: next, nextGroup, groups, tasks }
+  if (groups.some((g) => !GROUP_ID.test(g.id))) {
+    const renamed = new Map(groups.map((g, i) => [g.id, groupId(i + 1)]))
+    for (const g of groups) {
+      g.id = renamed.get(g.id)
+      delete g.nextTask
+    }
+    for (const t of tasks) {
+      t.group = renamed.get(t.group)
+      delete t.id
+    }
+  }
+  for (const g of groups) {
+    const own = new RegExp('^' + g.id + '(\\d+)$')
+    const mine = tasks.filter((t) => t.group === g.id)
+    g.nextTask = Math.max(g.nextTask ?? 1, ...mine.map((t) => Number(own.exec(t.id ?? '')?.[1] ?? 0) + 1))
+    for (const t of mine) if (!own.test(t.id ?? '')) t.id = nextTaskId(g)
+  }
+  const nextGroup = Math.max(stored?.nextGroup ?? 1, ...groups.map((g) => groupNumber(g.id) + 1))
+  return { goal: last?.goal ?? '', nextGroup, groups, tasks }
 }
 
 export function currentGroup(board) {
@@ -70,13 +103,17 @@ export function pendingInScope(items, scope) {
   return items.filter((it) => scope.some((root) => isUnder(it.origin?.home ?? it.origin?.cwd, root))).sort((a, b) => b.createdAt - a.createdAt)
 }
 
-// The current group, made (G1, no goal yet) when the board has none.
+// A new group at the end of the board: the current one from now on.
+function openGroup(b, goal, now) {
+  const group = { id: groupId(b.nextGroup), goal, createdAt: now, nextTask: 1 }
+  b.groups.push(group)
+  b.nextGroup += 1
+  return group
+}
+
+// The current group, made (TA, no goal yet) when the board has none.
 function ensureGroup(b, now) {
-  if (!b.groups.length) {
-    b.groups.push({ id: 'G' + b.nextGroup, goal: b.goal ?? '', createdAt: now })
-    b.nextGroup += 1
-  }
-  return currentGroup(b)
+  return currentGroup(b) ?? openGroup(b, b.goal ?? '', now)
 }
 
 function setFields(task, op, now, moves) {
@@ -135,13 +172,12 @@ export function applyOps(board, ops, now, ctx = {}) {
       }
       const group = op.group ? b.groups.find((g) => g.id === String(op.group).toUpperCase()) : ensureGroup(b, now)
       if (!group) return fail('no group ' + op.group)
-      const task = { id: 'T' + b.nextId, group: group.id, title: op.title.trim(), status: 'pending', ops: [] }
+      const task = { id: nextTaskId(group), group: group.id, title: op.title.trim(), status: 'pending', ops: [] }
       const why = setFields(task, { ...op, title: undefined }, now, moves)
       if (why) return fail(why)
       const at = op.before ? b.tasks.indexOf(find(op.before)) : -1
       if (op.before && at < 0) return fail('no task ' + op.before)
       b.tasks.splice(at < 0 ? b.tasks.length : at, 0, task)
-      b.nextId += 1
       lines.push('added ' + task.id)
       changed = true
     } else if (op.op === 'update') {
@@ -166,10 +202,7 @@ export function applyOps(board, ops, now, ctx = {}) {
         current.goal = op.goal.trim()
         lines.push('goal set on ' + current.id)
       } else {
-        const group = { id: 'G' + b.nextGroup, goal: op.goal.trim(), createdAt: now }
-        b.groups.push(group)
-        b.nextGroup += 1
-        lines.push('new group ' + group.id)
+        lines.push('new group ' + openGroup(b, op.goal.trim(), now).id)
       }
       b.goal = currentGroup(b).goal
       changed = true
@@ -198,10 +231,10 @@ export function applyOps(board, ops, now, ctx = {}) {
     } else if (op.op === 'take') {
       const item = findPending(op.id)
       if (!item) return fail('no pending item ' + op.id + '; list with scope pending')
-      const task = { id: 'T' + b.nextId, group: ensureGroup(b, now).id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
+      const group = ensureGroup(b, now)
+      const task = { id: nextTaskId(group), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
       if (item.detail) task.detail = item.detail
       b.tasks.push(task)
-      b.nextId += 1
       pendingRemove.push(item.id)
       lines.push('took ' + item.id + ' as ' + task.id)
       changed = true

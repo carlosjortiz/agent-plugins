@@ -42,12 +42,12 @@ const transcript = (w, cwd, id, lines) => {
 test('the CLI keeps a board with stable ids and answers like the old tool', () => {
   const w = world()
   board(w, ['goal', 'Ship', 'it'])
-  assert.match(board(w, ['add', 'Build', '--status', 'in_progress', '--phase', 'coding']).out, /added T1/)
+  assert.match(board(w, ['add', 'Build', '--status', 'in_progress', '--phase', 'coding']).out, /added TA1/)
   board(w, ['add', 'Test'])
-  board(w, ['remove', 'T2'])
+  board(w, ['remove', 'ta2'])
   const out = board(w, ['add', 'Test again']).out
-  assert.match(out, /added T3/)
-  assert.match(out, /Goal: Ship it\nT1 ◉ Build \[coding\]\nT3 ○ Test again/)
+  assert.match(out, /added TA3/)
+  assert.match(out, /Goal: Ship it\nTA1 ◉ Build \[coding\]\nTA3 ○ Test again/)
   const record = read(path.join(w.store, 'boards', 's1.json'))
   assert.equal(record.terminal, 't1')
   assert.equal(record.agent, 'claude-code')
@@ -66,12 +66,12 @@ test('a bad command changes nothing and exits with 1', () => {
 test('defer moves a task to the pending store, and another session takes it', () => {
   const w = world()
   board(w, ['add', 'Fix the timeout', '--detail', 'Slow networks.'])
-  const id = /deferred T1 as (P\w{4})/.exec(board(w, ['defer', 'T1', '--detail', 'Throttle to 3G.']).out)[1]
+  const id = /deferred TA1 as (P\w{4})/.exec(board(w, ['defer', 'TA1', '--detail', 'Throttle to 3G.']).out)[1]
   const item = read(path.join(w.store, 'pending', id + '.json'))
   assert.equal(item.detail, 'Throttle to 3G.')
   assert.equal(item.origin.sessionId, 's1')
   assert.match(board(w, ['pending'], { session: 's2' }).out, new RegExp(id + ' Fix the timeout'))
-  assert.match(board(w, ['take', id], { session: 's2' }).out, new RegExp('took ' + id + ' as T1'))
+  assert.match(board(w, ['take', id], { session: 's2' }).out, new RegExp('took ' + id + ' as TA1\\n'))
   assert.equal(fs.existsSync(path.join(w.store, 'pending', id + '.json')), false)
 })
 
@@ -83,7 +83,7 @@ test('a finished task records the git changes made while it ran', () => {
   board(w, ['add', 'Code it', '--status', 'in_progress'])
   fs.writeFileSync(path.join(w.project, 'old.txt'), 'a\nb\nc\n')
   fs.writeFileSync(path.join(w.project, 'new.txt'), '1\n2\n3\n4\n')
-  board(w, ['done', 'T1'])
+  board(w, ['done', 'TA1'])
   const task = read(path.join(w.store, 'boards', 's1.json')).tasks[0]
   assert.deepEqual(task.git.stats, { modified: 1, added: 1, plus: 6, minus: 0 })
 })
@@ -109,7 +109,7 @@ test('the view finds this session by the focused terminal, with pending items an
   board(w, ['goal', 'Live work'], { session: 'live', terminal: 't9' })
   board(w, ['add', 'Doing it', '--status', 'in_progress'], { session: 'live', terminal: 't9' })
   board(w, ['add', 'Later'], { session: 'old', terminal: 't2' })
-  board(w, ['defer', 'T1'], { session: 'old', terminal: 't2' })
+  board(w, ['defer', 'TA1'], { session: 'old', terminal: 't2' })
   running(w, 100, 'live', w.project)
   transcript(w, w.project, 'live', [{ type: 'mode', timestamp: '2026-03-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'ai-title', aiTitle: 'Live work title' }])
   transcript(w, w.project, 'old', [{ type: 'mode', timestamp: '2026-01-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'custom-title', customTitle: 'Old work' }])
@@ -147,9 +147,9 @@ test('fail ends a task as failed with its reason, and block keeps it waiting', (
   const w = world()
   board(w, ['add', 'Push', '--status', 'in_progress'])
   board(w, ['add', 'Ask about visibility'])
-  board(w, ['fail', 'T1', '--note', 'remote refused'])
-  const out = board(w, ['block', 'T2', '--note', 'public or private?']).out
-  assert.match(out, /T1 ✖ Push\nT2 ⏸ Ask about visibility/)
+  board(w, ['fail', 'TA1', '--note', 'remote refused'])
+  const out = board(w, ['block', 'TA2', '--note', 'public or private?']).out
+  assert.match(out, /TA1 ✖ Push\nTA2 ⏸ Ask about visibility/)
   const [push, ask] = read(path.join(w.store, 'boards', 's1.json')).tasks
   assert.equal(push.status, 'failed')
   assert.equal(push.note, 'remote refused')
@@ -175,29 +175,52 @@ test('sessions come in this order: this one, the other open ones, then the close
 test('a new goal opens a new group once the current one has tasks, and --same renames it', () => {
   const w = world()
   board(w, ['goal', 'First request'])
-  assert.match(board(w, ['goal', 'First request, renamed']).out, /goal set on G1/)
+  assert.match(board(w, ['goal', 'First request, renamed']).out, /goal set on TA/)
   board(w, ['add', 'Step A'])
-  assert.match(board(w, ['goal', 'Second', 'request']).out, /new group G2/)
+  assert.match(board(w, ['goal', 'Second', 'request']).out, /new group TB/)
   board(w, ['add', 'Step B'])
   board(w, ['goal', 'Second request, better', '--same'])
-  board(w, ['add', 'Step A2', '--group', 'G1'])
+  board(w, ['add', 'Step A2', '--group', 'ta'])
   const out = board(w, ['list']).out
-  assert.match(out, /G1 First request, renamed — 0\/2 done\nG2 Goal: Second request, better\nT2 ○ Step B/)
+  assert.match(out, /TA First request, renamed — 0\/2 done\nTB Goal: Second request, better\nTB1 ○ Step B/)
   const record = read(path.join(w.store, 'boards', 's1.json'))
   assert.deepEqual(record.groups.map((g) => g.goal), ['First request, renamed', 'Second request, better'])
-  assert.deepEqual(record.tasks.map((t) => t.id + t.group), ['T1G1', 'T2G2', 'T3G1'])
+  assert.deepEqual(record.tasks.map((t) => t.id + ' ' + t.group), ['TA1 TA', 'TB1 TB', 'TA2 TA'])
   assert.equal(record.goal, 'Second request, better')
-  assert.equal(board(w, ['add', 'x', '--group', 'G9']).code, 1)
+  assert.equal(board(w, ['add', 'x', '--group', 'TZ']).code, 1)
 })
 
 test('a board saved before groups loads as one group with its goal and tasks', () => {
   const w = world()
   fs.mkdirSync(path.join(w.store, 'boards'), { recursive: true })
   fs.writeFileSync(path.join(w.store, 'boards', 's1.json'), JSON.stringify({ sessionId: 's1', cwd: w.project, goal: 'Old goal', nextId: 3, tasks: [{ id: 'T1', title: 'A', status: 'done' }, { id: 'T2', title: 'B', status: 'pending' }] }))
-  assert.match(board(w, ['goal', 'New request']).out, /new group G2/)
+  assert.match(board(w, ['goal', 'New request']).out, /new group TB/)
   const record = read(path.join(w.store, 'boards', 's1.json'))
-  assert.deepEqual(record.groups.map((g) => g.id + ' ' + g.goal), ['G1 Old goal', 'G2 New request'])
-  assert.deepEqual(record.tasks.map((t) => t.group), ['G1', 'G1'])
+  assert.deepEqual(record.groups.map((g) => g.id + ' ' + g.goal), ['TA Old goal', 'TB New request'])
+  assert.deepEqual(record.tasks.map((t) => t.id + ' ' + t.group), ['TA1 TA', 'TA2 TA'])
+})
+
+test('a board saved with numbered ids (G1, T7) gets letter ids, each group counting from 1', () => {
+  const w = world()
+  fs.mkdirSync(path.join(w.store, 'boards'), { recursive: true })
+  const tasks = [['T1', 'G1', 'done'], ['T2', 'G1', 'done'], ['T3', 'G2', 'in_progress'], ['T4', 'G2', 'pending']]
+    .map(([id, group, status]) => ({ id, group, title: 'Step ' + id, status }))
+  fs.writeFileSync(path.join(w.store, 'boards', 's1.json'), JSON.stringify({
+    sessionId: 's1', cwd: w.project, goal: 'Second', nextId: 5, nextGroup: 3,
+    groups: [{ id: 'G1', goal: 'First', createdAt: 1 }, { id: 'G2', goal: 'Second', createdAt: 2 }], tasks,
+  }))
+  assert.match(board(w, ['done', 'TB1']).out, /TA First — 2\/2 done\nTB Goal: Second\nTB1 ✔ Step T3\nTB2 ○ Step T4/)
+  assert.match(board(w, ['add', 'Step new']).out, /added TB3/)
+  assert.match(board(w, ['goal', 'Third']).out, /new group TC/)
+  assert.match(board(w, ['add', 'Step C']).out, /added TC1/)
+  const record = read(path.join(w.store, 'boards', 's1.json'))
+  assert.equal(record.nextId, undefined)
+  assert.deepEqual(record.tasks.map((t) => t.id), ['TA1', 'TA2', 'TB1', 'TB2', 'TB3', 'TC1'])
+})
+
+test('group ids go on past Z', async () => {
+  const { groupId } = await import('../lib/model.js')
+  assert.deepEqual([1, 2, 26, 27, 52, 53, 702, 703].map(groupId), ['TA', 'TB', 'TZ', 'TAA', 'TAZ', 'TBA', 'TZZ', 'TAAA'])
 })
 
 test('pending follows the place: a workspace root sees it all, a space or devspace sees itself and what is inside', async () => {

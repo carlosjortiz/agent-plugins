@@ -13,12 +13,12 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 
 | Command | What it does |
 | --- | --- |
-| `board goal "<text>" [--same]` | Each goal is a group of steps, one per request. A new goal opens a new group once the current one has steps; `--same` only renames the current group. The Tasks tab shows each group as a foldable section, newest first. |
-| `board add "<title>" [--status s] [--phase p] [--detail d] [--before T2] [--group G1]` | Adds a step to the current group (or to `--group`) and prints its id (`T1`, `T2`...). A title that is already open answers its id, so a retry adds nothing. |
-| `board update T2 [--status s] [--phase p] [--detail d] [--note n] [--title t]` | Changes only the fields given. |
-| `board start T2 [--phase p]`, `board done T2 [--detail d]`, `board block T2 --note n` | Shortcuts for the usual status changes. |
-| `board remove T2`, `board list` | Removes a step. Prints the board. Ids are never reused. |
-| `board defer [T3] [--title t] [--detail d]` | Puts work off for later: a step of this board (it leaves the board) or a new item. `detail` holds the context a later session needs. |
+| `board goal "<text>" [--same]` | Each goal is a group of steps, one per request, with a letter id: `TA`, `TB`... (`TAA` after `TZ`). A new goal opens a new group once the current one has steps; `--same` only renames the current group. The Tasks tab shows each group as a foldable section, newest first. |
+| `board add "<title>" [--status s] [--phase p] [--detail d] [--before TA2] [--group TA]` | Adds a step to the current group (or to `--group`) and prints its id: the group's id and its number in the group (`TA1`, `TA2`, then `TB1` in the next group). A title that is already open answers its id, so a retry adds nothing. |
+| `board update TA2 [--status s] [--phase p] [--detail d] [--note n] [--title t]` | Changes only the fields given. |
+| `board start TA2 [--phase p]`, `board done TA2 [--detail d]`, `board block TA2 --note n` | Shortcuts for the usual status changes. |
+| `board remove TA2`, `board list` | Removes a step. Prints the board. Ids are never reused. Boards saved with the older ids (`G1`, `T7`) get letter ids when they are next read. |
+| `board defer [TA3] [--title t] [--detail d]` | Puts work off for later: a step of this board (it leaves the board) or a new item. `detail` holds the context a later session needs. |
 | `board pending`, `board take P7K2`, `board resolve P7K2` | Lists the put-off work in scope, moves one item into this board, closes one item. |
 | `board ops '<json>'` | Runs a list of operations in one call. One bad operation changes nothing. |
 | `board hook` | Reads a Claude Code hook event on stdin and records the live activity. |
