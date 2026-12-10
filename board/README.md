@@ -23,6 +23,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board ops '<json>'` | Runs a list of operations in one call. One bad operation changes nothing. |
 | `board hook` | Reads a Claude Code hook event on stdin and records the live activity. |
 | `board view --cwd <dir> [--terminal <id>]` | Prints the Tasks tab's data as JSON. |
+| `board agents --cwd <dir>` | Prints the open Claude sessions inside the place, each with its kanban column and active step, as JSON (the anchor tab's kanban). |
 | `board session-delete <id> --cwd <dir>` | Deletes a closed Claude session's transcript and board. |
 
 Phases: `planning`, `researching`, `coding`, `testing`, `reviewing`, `documenting`, `waiting`.

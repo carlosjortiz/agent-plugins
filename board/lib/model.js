@@ -248,6 +248,22 @@ export function applyOps(board, ops, now, ctx = {}) {
   return { board: b, lines, started: moves.started, finished: moves.finished, changed, pendingAdd, pendingRemove }
 }
 
+// The kanban column of a board's current group (its newest request), in column order.
+export const STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
+
+//   backlog: no tasks yet. todo: every task still pending. review: a task in progress is being reviewed.
+//   done: every task ended (done or failed). progress: anything else, from the first started task on.
+export function stageOf(board) {
+  const b = board.groups ? board : normalizeBoard(board)
+  const group = currentGroup(b)
+  const tasks = b.tasks.filter((t) => t.group === group?.id)
+  if (!tasks.length) return 'backlog'
+  if (tasks.some((t) => t.status === 'in_progress' && t.phase === 'reviewing')) return 'review'
+  if (tasks.every((t) => t.status === 'done' || t.status === 'failed')) return 'done'
+  if (tasks.every((t) => t.status === 'pending')) return 'todo'
+  return 'progress'
+}
+
 export function summarize(tasks) {
   return tasks.filter((t) => t.status === 'done').length + '/' + tasks.length
 }

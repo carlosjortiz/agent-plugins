@@ -14,14 +14,15 @@
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
 //   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
+//   board agents --cwd <dir>       prints the open sessions of the place and their kanban column as JSON
 //   board session-delete <id> --cwd <dir>
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, locate, normalizeBoard, normPath, pendingInScope, sessionName,
-  snapshotOf, writtenFile,
+  addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normalizeBoard, normPath, pendingInScope, sessionName,
+  snapshotOf, stageOf, writtenFile,
 } from './lib/model.js'
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
 import { diffFiles, homeOf, workingCopy } from './lib/git.js'
@@ -228,6 +229,43 @@ export function view(root, cwd, terminal) {
   }
 }
 
+// The open Claude sessions inside the place of `cwd` (a linked worktree counts where its repository is),
+// each with its board's current group and kanban column, for the anchor tab's board.
+export function agentsHere(root, cwd) {
+  const place = placeOf(cwd)
+  const byId = new Map(listBoards(root).map((r) => [r.sessionId, r]))
+  const open = [...runningSessions().values()].filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && place.scope.some((r) => isUnder(homeOf(s.cwd), r)))
+  const names = new Map()
+  for (const dir of new Set(open.map((s) => s.cwd))) {
+    const here = sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) })
+    for (const s of here) names.set(s.id, s.name)
+  }
+  return {
+    now: Date.now(),
+    scope: { level: place.level, name: place.name, node: place.node, roots: place.scope },
+    agents: open.map((s) => {
+      const stored = byId.get(s.sessionId)
+      const b = normalizeBoard(stored)
+      const group = b.groups[b.groups.length - 1] ?? null
+      const tasks = b.tasks.filter((t) => t.group === group?.id)
+      const active = tasks.find((t) => t.status === 'in_progress') ?? tasks.find((t) => t.status === 'blocked') ?? null
+      return {
+        sessionId: s.sessionId,
+        terminal: stored?.terminal ?? null,
+        cwd: s.cwd,
+        name: names.get(s.sessionId) ?? sessionName(null, s, stored, s.sessionId),
+        goal: group?.goal ?? '',
+        stage: stageOf(b),
+        done: tasks.filter((t) => t.status === 'done').length,
+        total: tasks.length,
+        blocked: tasks.filter((t) => t.status === 'blocked').length,
+        task: active ? { id: active.id, title: active.title, status: active.status, phase: active.phase ?? null } : null,
+        updatedAt: Math.max(stored?.updatedAt ?? 0, s.updatedAt ?? 0),
+      }
+    }),
+  }
+}
+
 // ---------- commands ----------
 
 const SHORTCUTS = {
@@ -268,7 +306,7 @@ async function main() {
   const { positional, flags } = parseArgs(rest)
   const root = rootDir()
   if (!command || command === 'help' || flags.help) {
-    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 19).map((l) => l.slice(3)).join('\n') + '\n')
+    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 20).map((l) => l.slice(3)).join('\n') + '\n')
     return
   }
   if (command === 'hook') {
@@ -282,6 +320,10 @@ async function main() {
   if (command === 'view') {
     const cwd = typeof flags.cwd === 'string' ? flags.cwd : process.cwd()
     process.stdout.write(JSON.stringify(view(root, cwd, typeof flags.terminal === 'string' ? flags.terminal : null)))
+    return
+  }
+  if (command === 'agents') {
+    process.stdout.write(JSON.stringify(agentsHere(root, typeof flags.cwd === 'string' ? flags.cwd : process.cwd())))
     return
   }
   if (command === 'session-delete') {

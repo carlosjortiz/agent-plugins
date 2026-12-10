@@ -257,3 +257,41 @@ test('a linked worktree belongs to its repository', async () => {
   same(homeOf(w.project), w.project)
   same(homeOf(w.base), w.base)
 })
+
+test('a board goes to the kanban column of its newest group', async () => {
+  const { stageOf } = await import('../lib/model.js')
+  const board = (...statuses) => ({
+    groups: [{ id: 'TA', goal: 'old' }, { id: 'TB', goal: 'new' }],
+    tasks: [{ id: 'TA1', group: 'TA', status: 'in_progress' }, ...statuses.map(([status, phase], i) => ({ id: 'TB' + (i + 1), group: 'TB', status, phase }))],
+  })
+  assert.equal(stageOf(board()), 'backlog')
+  assert.equal(stageOf(board(['pending'], ['pending'])), 'todo')
+  assert.equal(stageOf(board(['done'], ['pending'])), 'progress')
+  assert.equal(stageOf(board(['blocked'], ['pending'])), 'progress')
+  assert.equal(stageOf(board(['done'], ['in_progress', 'reviewing'])), 'review')
+  assert.equal(stageOf(board(['done'], ['failed'])), 'done')
+})
+
+test('agents lists the open sessions inside the place, with their column, task and terminal', () => {
+  const w = world()
+  const sub = path.join(w.project, 'src')
+  fs.mkdirSync(sub)
+  const outside = path.join(w.base, 'elsewhere')
+  fs.mkdirSync(outside)
+  board(w, ['goal', 'Build it'], { session: 'busy', terminal: 't1' })
+  board(w, ['add', 'Write code', '--status', 'done'], { session: 'busy', terminal: 't1' })
+  board(w, ['add', 'Test it', '--status', 'in_progress', '--phase', 'testing'], { session: 'busy', terminal: 't1' })
+  running(w, 1, 'busy', w.project)
+  running(w, 2, 'fresh', sub)
+  running(w, 3, 'away', outside)
+  transcript(w, sub, 'fresh', [{ type: 'mode', timestamp: '2026-03-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'ai-title', aiTitle: 'Fresh start' }])
+
+  const v = JSON.parse(board(w, ['agents', '--cwd', w.project]).out)
+  const byId = Object.fromEntries(v.agents.map((a) => [a.sessionId, a]))
+  assert.deepEqual(Object.keys(byId).sort(), ['busy', 'fresh'])
+  assert.equal(byId.busy.stage, 'progress')
+  assert.equal(byId.busy.terminal, 't1')
+  assert.deepEqual([byId.busy.done, byId.busy.total, byId.busy.task.title], [1, 2, 'Test it'])
+  assert.equal(byId.fresh.stage, 'backlog')
+  assert.equal(byId.fresh.name, 'Fresh start')
+})
