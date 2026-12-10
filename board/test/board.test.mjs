@@ -295,3 +295,42 @@ test('agents lists the open sessions inside the place, with their column, task a
   assert.equal(byId.fresh.stage, 'backlog')
   assert.equal(byId.fresh.name, 'Fresh start')
 })
+
+test('the gate refuses edits and long work on a request the board does not have', () => {
+  const w = world()
+  const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
+  const call = (tool_name, tool_input = {}) => gate({ hook_event_name: 'PreToolUse', tool_name, tool_input })
+  const denied = (out) => out !== '' && JSON.parse(out).hookSpecificOutput.permissionDecision === 'deny'
+  // Before the first prompt, nothing is gated.
+  assert.equal(call('Edit'), '')
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'change x' })
+  assert.ok(denied(call('Edit')), 'an edit needs the board')
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'what is x?' })
+  assert.equal(call('Read'), '')
+  assert.equal(call('AskUserQuestion'), '', 'asking the user is free')
+  assert.equal(call('Bash', { command: 'board list' }), '', 'board itself is free')
+  assert.equal(call('Grep'), '')
+  assert.equal(call('Bash', { command: 'git log' }), '')
+  assert.ok(denied(call('Read')), 'the fourth call needs the board')
+  // Any board change plans the turn; a subagent is never gated.
+  board(w, ['goal', 'Change x'])
+  board(w, ['add', 'Edit x'])
+  assert.equal(call('Edit'), '')
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'and y' })
+  assert.equal(gate({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {}, agent_id: 'sub' }), '')
+  board(w, ['add', 'Edit y', '--group', 'TA'])
+  assert.equal(call('Edit'), '')
+})
+
+test('the gate keeps the turn open while a task is in progress', () => {
+  const w = world()
+  const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'do it' })
+  board(w, ['add', 'Do it', '--status', 'in_progress'])
+  const answer = JSON.parse(gate({ hook_event_name: 'Stop' }))
+  assert.equal(answer.decision, 'block')
+  assert.match(answer.reason, /TA1 is still in progress/)
+  assert.equal(gate({ hook_event_name: 'Stop', stop_hook_active: true }), '', 'never twice in a row')
+  board(w, ['done', 'TA1'])
+  assert.equal(gate({ hook_event_name: 'Stop' }), '')
+})

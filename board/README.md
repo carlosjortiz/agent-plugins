@@ -22,6 +22,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board pending`, `board take P7K2`, `board resolve P7K2` | Lists the put-off work in scope, moves one item into this board, closes one item. |
 | `board ops '<json>'` | Runs a list of operations in one call. One bad operation changes nothing. |
 | `board hook` | Reads a Claude Code hook event on stdin and records the live activity. |
+| `board gate` | The same as a sync hook. After each user message it refuses an edit, or a tool call past the third, until the board changes for that request, and it refuses to end a turn while a step is in progress. A failure lets everything through. |
 | `board view --cwd <dir> [--terminal <id>]` | Prints the Tasks tab's data as JSON. |
 | `board agents --cwd <dir>` | Prints the open Claude sessions inside the place, each with its kanban column and active step, as JSON (the anchor tab's kanban). |
 | `board session-delete <id> --cwd <dir>` | Deletes a closed Claude session's transcript and board. |
@@ -51,7 +52,7 @@ A linked worktree counts as its repository: an item put off there belongs to the
 ## How Claude Code uses it
 
 - `~/bin/board` (Git Bash) and `~/bin/board.cmd` run `node board.mjs`.
-- The global `~/.claude/settings.json` has async hooks (`SessionStart`, `PreToolUse`, `Stop`, `SessionEnd`) that run `node board.mjs hook`.
+- The global `~/.claude/settings.json` has async hooks (`SessionStart`, `PreToolUse`, `Stop`, `SessionEnd`) that run `node board.mjs hook`, and sync hooks (`UserPromptSubmit`, `PreToolUse`, `Stop`) that run `node board.mjs gate`.
 - The global `~/.claude/CLAUDE.md` tells Claude when and how to call `board`.
 
 ## Test

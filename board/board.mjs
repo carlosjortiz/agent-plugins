@@ -13,6 +13,7 @@
 //   board ops '<json list of operations>'
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
+//   board gate                      the same, as a sync hook: refuses work on a request the board doesn't have
 //   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
 //   board agents --cwd <dir>       prints the open sessions of the place and their kanban column as JSON
 //   board session-delete <id> --cwd <dir>
@@ -27,6 +28,7 @@ import {
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
 import { diffFiles, homeOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
+import { gateStop, gateTool } from './lib/gate.js'
 
 const KEEP_OPS = 40
 const KEEP_DAYS = 30
@@ -157,6 +159,7 @@ export function runOps(root, sessionId, cwd, ops) {
     const result = applyOps(record, ops, now, { pending, origin, makeId: () => newPendingId(now, taken) })
     if (result.error) return { error: result.error, skipWrite: true }
     Object.assign(record, result.board)
+    if (result.changed && record.turn) record.turn.planned = true
     for (const task of result.started) snapshotTask(task, record.cwd)
     for (const task of result.finished) if (task.git) task.git.stats = statsOf(task)
     for (const item of result.pendingAdd) writeJson(pendingFile(root, item.id), item)
@@ -191,6 +194,32 @@ export function handleHook(root, input) {
   } else if (event === 'Stop' || event === 'SessionEnd') {
     if (fs.existsSync(boardFile(root, input.session_id))) withBoard(root, input.session_id, cwd, (record) => { record.activity = null })
   }
+}
+
+// The sync hooks (UserPromptSubmit, PreToolUse, Stop) that keep the board in step with the work.
+// Returns the hook's JSON answer, or null to let the call through.
+export function handleGate(root, input) {
+  if (!input?.session_id || input.agent_id) return null
+  const event = input.hook_event_name
+  const cwd = input.cwd || process.cwd()
+  const file = boardFile(root, input.session_id)
+  if (event === 'UserPromptSubmit') {
+    withBoard(root, input.session_id, cwd, (record) => { record.turn = { at: Date.now(), calls: 0, planned: false } })
+    return null
+  }
+  if (event === 'PreToolUse' && fs.existsSync(file)) {
+    return withBoard(root, input.session_id, cwd, (record) => {
+      const { turn, deny } = gateTool(record.turn, input.tool_name, input.tool_input)
+      if (turn === record.turn) return { skipWrite: true }
+      record.turn = turn
+      return deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: deny } } : null
+    })
+  }
+  if (event === 'Stop' && fs.existsSync(file)) {
+    const reason = gateStop(readJson(file), input.stop_hook_active)
+    return reason ? { decision: 'block', reason } : null
+  }
+  return null
 }
 
 // ---------- the panel's data ----------
@@ -306,7 +335,7 @@ async function main() {
   const { positional, flags } = parseArgs(rest)
   const root = rootDir()
   if (!command || command === 'help' || flags.help) {
-    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 20).map((l) => l.slice(3)).join('\n') + '\n')
+    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 21).map((l) => l.slice(3)).join('\n') + '\n')
     return
   }
   if (command === 'hook') {
@@ -314,6 +343,15 @@ async function main() {
       handleHook(root, JSON.parse(await readStdin()))
     } catch (error) {
       process.stderr.write('board hook: ' + error.message + '\n') // never block Claude
+    }
+    return
+  }
+  if (command === 'gate') {
+    try {
+      const answer = handleGate(root, JSON.parse(await readStdin()))
+      if (answer && !answer.skipWrite) process.stdout.write(JSON.stringify(answer))
+    } catch (error) {
+      process.stderr.write('board gate: ' + error.message + '\n') // a broken gate lets everything through
     }
     return
   }
