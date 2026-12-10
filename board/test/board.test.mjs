@@ -272,6 +272,44 @@ test('a board goes to the kanban column of its newest group', async () => {
   assert.equal(stageOf(board(['done'], ['failed'])), 'done')
 })
 
+test('a request being worked on is in progress until its plan exists, and an answered one is done', async () => {
+  const { stageOf } = await import('../lib/model.js')
+  const finished = { groups: [{ id: 'TA', goal: 'first' }], tasks: [{ id: 'TA1', group: 'TA', status: 'done' }] }
+  const empty = { groups: [], tasks: [] }
+  const goalOnly = { groups: [{ id: 'TA', goal: 'no steps yet' }], tasks: [] }
+  assert.equal(stageOf(empty, null), 'backlog', 'no request yet')
+  assert.equal(stageOf(empty, { planned: false }), 'progress', 'working before the first board command')
+  assert.equal(stageOf(finished, { planned: false }), 'progress', 'a second request, not the first one done')
+  assert.equal(stageOf(goalOnly, { planned: true }), 'progress', 'a goal with no steps yet')
+  assert.equal(stageOf(empty, { planned: false, ended: 1 }), 'done', 'a question answered without a board')
+  assert.equal(stageOf(finished, { planned: true, ended: 1 }), 'done')
+})
+
+test('agents follows the turn: a new request hides the last one, and the end of the turn closes it', () => {
+  const w = world()
+  const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
+  const agent = () => JSON.parse(board(w, ['agents', '--cwd', w.project]).out).agents[0]
+  running(w, 1, 's1', w.project)
+  board(w, ['hook'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, hook_event_name: 'SessionStart' }) })
+  assert.equal(agent().stage, 'backlog')
+
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'first' })
+  assert.equal(agent().stage, 'progress', 'working before the board has the request')
+  board(w, ['goal', 'First'])
+  assert.equal(agent().stage, 'progress', 'a goal with no steps yet')
+  board(w, ['add', 'Do it', '--status', 'done'])
+  gate({ hook_event_name: 'Stop' })
+  assert.equal(agent().stage, 'done')
+
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'second' })
+  board(w, ['hook'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git log' } }) })
+  const second = agent()
+  assert.deepEqual([second.stage, second.goal, second.task, second.total], ['progress', '', null, 0], 'not the first request, done')
+  assert.ok(second.activity, 'the card can show what it does')
+  gate({ hook_event_name: 'Stop' })
+  assert.equal(agent().stage, 'done', 'answered without a new plan')
+})
+
 test('agents lists the open sessions inside the place, with their column, task and terminal', () => {
   const w = world()
   const sub = path.join(w.project, 'src')
@@ -330,6 +368,8 @@ test('the gate keeps the turn open while a task is in progress', () => {
   const answer = JSON.parse(gate({ hook_event_name: 'Stop' }))
   assert.equal(answer.decision, 'block')
   assert.match(answer.reason, /TA1 is still in progress/)
+  running(w, 1, 's1', w.project)
+  assert.equal(JSON.parse(board(w, ['agents', '--cwd', w.project]).out).agents[0].stage, 'progress', 'a refused stop keeps the turn open')
   assert.equal(gate({ hook_event_name: 'Stop', stop_hook_active: true }), '', 'never twice in a row')
   board(w, ['done', 'TA1'])
   assert.equal(gate({ hook_event_name: 'Stop' }), '')

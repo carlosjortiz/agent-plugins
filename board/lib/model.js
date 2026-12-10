@@ -251,13 +251,22 @@ export function applyOps(board, ops, now, ctx = {}) {
 // The kanban column of a board's current group (its newest request), in column order.
 export const STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
 
-//   backlog: no tasks yet. todo: every task still pending. review: a task in progress is being reviewed.
-//   done: every task ended (done or failed). progress: anything else, from the first started task on.
-export function stageOf(board) {
+// `turn` is the session's current request (the gate's record): open until the gate lets it end, and
+// planned once the board changed for it.
+//   progress: a request is being worked on with no plan yet, or its group has no tasks yet.
+//   backlog: no request worked on yet. done: the last request ended with no tasks (it was answered).
+//   Otherwise by the tasks: todo: every task still pending. review: a task in progress is being
+//   reviewed. done: every task ended (done or failed). progress: anything else.
+export function isFreshTurn(turn) {
+  return Boolean(turn && !turn.ended && !turn.planned)
+}
+
+export function stageOf(board, turn = null) {
+  if (isFreshTurn(turn)) return 'progress'
   const b = board.groups ? board : normalizeBoard(board)
   const group = currentGroup(b)
   const tasks = b.tasks.filter((t) => t.group === group?.id)
-  if (!tasks.length) return 'backlog'
+  if (!tasks.length) return !turn ? 'backlog' : turn.ended ? 'done' : 'progress'
   if (tasks.some((t) => t.status === 'in_progress' && t.phase === 'reviewing')) return 'review'
   if (tasks.every((t) => t.status === 'done' || t.status === 'failed')) return 'done'
   if (tasks.every((t) => t.status === 'pending')) return 'todo'

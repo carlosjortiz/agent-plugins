@@ -23,7 +23,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normalizeBoard, normPath, pendingInScope, sessionName,
-  snapshotOf, stageOf, writtenFile,
+  isFreshTurn, snapshotOf, stageOf, writtenFile,
 } from './lib/model.js'
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
 import { diffFiles, homeOf, workingCopy } from './lib/git.js'
@@ -217,7 +217,11 @@ export function handleGate(root, input) {
   }
   if (event === 'Stop' && fs.existsSync(file)) {
     const reason = gateStop(readJson(file), input.stop_hook_active)
-    return reason ? { decision: 'block', reason } : null
+    if (reason) return { decision: 'block', reason }
+    withBoard(root, input.session_id, cwd, (record) => {
+      if (!record.turn) return { skipWrite: true }
+      record.turn = { ...record.turn, ended: Date.now() }
+    })
   }
   return null
 }
@@ -275,8 +279,10 @@ export function agentsHere(root, cwd) {
     agents: open.map((s) => {
       const stored = byId.get(s.sessionId)
       const b = normalizeBoard(stored)
-      const group = b.groups[b.groups.length - 1] ?? null
-      const tasks = b.tasks.filter((t) => t.group === group?.id)
+      // A request with no plan yet is not the last group's work: show what the agent does instead.
+      const fresh = isFreshTurn(stored?.turn)
+      const group = fresh ? null : b.groups[b.groups.length - 1] ?? null
+      const tasks = fresh ? [] : b.tasks.filter((t) => t.group === group?.id)
       const active = tasks.find((t) => t.status === 'in_progress') ?? tasks.find((t) => t.status === 'blocked') ?? null
       return {
         sessionId: s.sessionId,
@@ -284,7 +290,8 @@ export function agentsHere(root, cwd) {
         cwd: s.cwd,
         name: names.get(s.sessionId) ?? sessionName(null, s, stored, s.sessionId),
         goal: group?.goal ?? '',
-        stage: stageOf(b),
+        stage: stageOf(b, stored?.turn),
+        activity: stored?.activity?.text ?? null,
         done: tasks.filter((t) => t.status === 'done').length,
         total: tasks.length,
         blocked: tasks.filter((t) => t.status === 'blocked').length,
