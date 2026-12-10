@@ -6,6 +6,7 @@ import { blocks, inline, items, markerOf, widthOf, wrap } from './markdown'
 import type { Item, Row, Run } from './markdown'
 import { lineOf, nameOf, pathOfSpan, pathsIn, resolve } from './paths'
 import { MACOS, explorer } from './window'
+import { previewInHerdr } from './herdr'
 
 type Engine = EngineInterface
 type Ui = Elements['terminal']
@@ -315,7 +316,8 @@ function swap (drawn: RenderElement, mine: RenderElement): RenderElement {
 }
 
 /** Shows `path` in the system's file manager, selected; with `isOpening`, opens it instead. */
-async function reveal ($: Engine, path: string, isOpening: boolean) {
+async function reveal ($: Engine, path: string, isOpening: boolean, line?: number) {
+  if (!isOpening && (await statOf($, path))?.kind !== 'dir' && await previewInHerdr($, path, line)) return
   const run = (argv: string[]) => $.process.run(argv).catch(() => undefined)
   const [system, isWsl] = await Promise.all([platformOf($), wslOf($)])
   if (system === 'macos') {
@@ -451,7 +453,7 @@ export const register: Register = (on, options) => {
     if (data.isClicked === true) {
       hovered = undefined
       closeWindow()
-      void reveal($, data.path, data.isAlt === true)
+      void reveal($, data.path, data.isAlt === true, typeof data.line === 'number' ? data.line : undefined)
       return result
     }
     if (data.isOver === true) over($, data.path, typeof data.line === 'number' ? data.line : undefined, target)

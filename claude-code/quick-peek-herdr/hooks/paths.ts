@@ -10,20 +10,20 @@ const TRAILING = /[.,;:!?)\]}>'"»”’]+$/
 const LINE = /:\d+(?::\d+)?$/
 // An address: never a path, nor the paths inside it.
 const URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()]+/gi
-// Absolute, from home or explicitly relative; a relative path with a folder in it; a file name with
+// Absolute (on Windows with either slash, `C:\x` or `C:/x`), from home or explicitly relative; a relative path with a folder in it; a file name with
 // an extension. The last two may start with a dot, as a hidden folder or file does (`.github/x`,
 // `.env.local`). None starts inside a word, an address or another path.
 const CANDIDATE = new RegExp(
   [
     String.raw`(?:~|\.{1,2})?\/[^\s\`'"<>()[\]{}|*]+`,
-    String.raw`[A-Za-z]:\\[^\s\`'"<>()[\]{}|*]+`,
+    String.raw`[A-Za-z]:[\\/][^\s\`'"<>()[\]{}|*]+`,
     String.raw`\.?[\w@+-][\w@.+-]*(?:\/[\w@.+-]+)+\/?`,
     String.raw`\.?[\w@+-][\w@.+-]*\.[A-Za-z][A-Za-z0-9]{0,9}`
   ].map(source => `(?<![\\w/.~:\\\\@-])(?:${source})(?::\\d+(?::\\d+)?)?`).join('|'),
   'g'
 )
 // A whole inline code span that is a path: it may hold spaces when it starts as a path does.
-const SPAN = /^(?:(?:~|\.{1,2})?\/|[A-Za-z]:\\)[^\n`]*[^\s`]$/
+const SPAN = /^(?:(?:~|\.{1,2})?\/|[A-Za-z]:[\\/])[^\n`]*[^\s`]$/
 
 /** The path `found` names, with what a sentence or a line number adds after it cut; none when nothing is left. */
 function clean (text: string) {
@@ -102,7 +102,7 @@ function resolveOnWindows (target: string, cwd: string, home: string | undefined
   if (path === '~' || path.startsWith('~/')) {
     if (!home) return undefined
     path = home + path.slice(1)
-  } else if (!path.startsWith('/')) {
+  } else if (!path.startsWith('/') && !DRIVE.test(path)) {
     path = `${cwd}/${path}`
   }
   // From the root, home too: under Git Bash, HOME is `/c/Users/ana`.

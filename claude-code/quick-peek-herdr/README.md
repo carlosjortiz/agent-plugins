@@ -1,4 +1,11 @@
-# Quick Peek
+# Quick Peek (Herdr fork)
+
+Fork of [quick-peek](https://github.com/midudev/better-claude/tree/main/plugins/quick-peek) 0.2.2 by Miguel Ángel Durán (midudev), MIT ([LICENSE](LICENSE)). One change: inside Herdr (`TERM_PROGRAM=herdr`), a click on a file opens it in Herdr's file preview (the `my-file-preview` mod), in the tab already showing it when there is one ([`hooks/herdr.ts`](hooks/herdr.ts)). Folders, Alt-clicks, and clicks outside Herdr do what upstream does.
+
+Loads with `--plugin-dir` from the skill-scope launcher; `~/.claude/settings.personal.json` turns off `quick-peek@better-claude` there so only one of them draws replies.
+
+---
+
 
 A Claude Code mod: the paths in Claude's replies become links. Hover one and a preview opens by the pointer, a file of code with its lines coloured; click it and Finder opens with the file selected.
 

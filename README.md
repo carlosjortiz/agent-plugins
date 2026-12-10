@@ -5,6 +5,7 @@ Personal plugins and tools for coding agents.
 | Folder | Agent | What it does |
 | --- | --- | --- |
 | [claude-code/automata](claude-code/automata/README.md) | Claude Code | `aa:mode` working style, playbooks and agents (fork of pstack) |
+| [claude-code/quick-peek-herdr](claude-code/quick-peek-herdr/README.md) | Claude Code | Paths in replies become links; a click opens the file in Herdr's preview (fork of midudev's quick-peek) |
 | [board](board/README.md) | Any (Claude Code today) | Task board CLI. Agents write their steps and put-off work to plain files, and herdr's Tasks tab shows them. |
 
 ## Load
