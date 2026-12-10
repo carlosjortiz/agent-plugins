@@ -50,8 +50,8 @@ A linked worktree counts as its repository: an item put off there belongs to the
 ## How Claude Code uses it
 
 - `~/bin/board` (Git Bash) and `~/bin/board.cmd` run `node board.mjs`.
-- `~/.claude/settings.personal.json` has async hooks (`SessionStart`, `PreToolUse`, `Stop`, `SessionEnd`) that run `node board.mjs hook`.
-- `~/.claude/CLAUDE.personal.md` tells Claude when and how to call `board`.
+- The global `~/.claude/settings.json` has async hooks (`SessionStart`, `PreToolUse`, `Stop`, `SessionEnd`) that run `node board.mjs hook`.
+- The global `~/.claude/CLAUDE.md` tells Claude when and how to call `board`.
 
 ## Test
 
