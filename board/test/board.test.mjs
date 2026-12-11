@@ -20,7 +20,7 @@ function world() {
 }
 
 function board(w, args, { session = 's1', input, terminal = 't1' } = {}) {
-  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, HC_TERMINAL_ID: terminal, CLAUDE_CODE_SESSION_ID: session, CLAUDECODE: '1' }
+  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, HC_TERMINAL_ID: terminal, CLAUDE_CODE_SESSION_ID: session, CLAUDECODE: '1', AGENT_BOARD_NO_REFRESH: '1' }
   try {
     return { code: 0, out: execFileSync(process.execPath, [CLI, ...args], { cwd: w.project, env, input, encoding: 'utf8' }) }
   } catch (error) {
@@ -453,6 +453,26 @@ test('agents lists the open sessions inside the place, with their column, task a
   assert.deepEqual([byId.busy.done, byId.busy.total, byId.busy.task.title], [1, 2, 'Test it'])
   assert.equal(byId.fresh.stage, 'backlog')
   assert.equal(byId.fresh.name, 'Fresh start')
+})
+
+test('agents lists the place\'s tasks, and which open session works on each', () => {
+  const w = world()
+  const backlog = deferNew(w, 'Later')
+  const taken = deferNew(w, 'Now')
+  const old = deferNew(w, 'Long done')
+  board(w, ['take', taken], { session: 'worker', terminal: 't7' })
+  board(w, ['stage', old, 'done'])
+  const file = path.join(w.store, 'pending', old + '.json')
+  fs.writeFileSync(file, JSON.stringify({ ...read(file), doneAt: Date.now() - 8 * 24 * 3600 * 1000 }))
+  running(w, 1, 'worker', w.project)
+  running(w, 2, 'loose', w.project)
+  const v = JSON.parse(board(w, ['agents', '--cwd', w.project]).out)
+  const tasks = Object.fromEntries(v.tasks.map((x) => [x.id, x]))
+  assert.deepEqual(Object.keys(tasks).sort(), [backlog, taken].sort(), 'a task done over a week ago leaves the board')
+  assert.equal(tasks[backlog].stage, 'backlog')
+  assert.deepEqual([tasks[taken].stage, tasks[taken].session.open, tasks[taken].session.terminal], ['todo', true, 't7'])
+  const agents = Object.fromEntries(v.agents.map((a) => [a.sessionId, a]))
+  assert.deepEqual([agents.worker.work, agents.loose.work], [taken, null])
 })
 
 test('agents keeps to the asked folder when its siblings share a parent in the workspace', () => {

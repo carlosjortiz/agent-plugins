@@ -299,8 +299,11 @@ export function view(root, cwd, terminal) {
 // What every place's agents are read from: the boards, the running sessions, and the session names
 // of each folder already read. Several places share one, so asking for many costs little more.
 function agentsWorld(root) {
-  return { boards: listBoards(root), running: [...runningSessions().values()], names: new Map() }
+  return { boards: listBoards(root), running: [...runningSessions().values()], items: listPending(root).filter((it) => it?.id && it.origin?.cwd), names: new Map() }
 }
+
+// How long a done task stays on the anchor's board.
+const SHOW_DONE = 7 * DAY
 
 // The open Claude sessions inside the place of `cwd` (a linked worktree counts where its repository is),
 // each with its board's current group and kanban column, for the anchor tab's board.
@@ -317,9 +320,30 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
     if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
     for (const s of world.names.get(dir)) names.set(s.id, s.name)
   }
+  const now = Date.now()
+  const live = new Set(world.running.map((s) => s.sessionId))
+  const tasks = pendingInScope(world.items, roots).filter((it) => !(stageOfItem(it) === 'done' && now - (it.doneAt ?? 0) > SHOW_DONE))
+  // The open task each session works on: the one it moved last.
+  const taskOf = new Map()
+  for (const it of [...tasks].sort((a, b) => (a.stageAt ?? 0) - (b.stageAt ?? 0))) if (it.session && OPEN_STAGES.includes(stageOfItem(it))) taskOf.set(it.session.id, it.id)
   return {
-    now: Date.now(),
+    now,
     scope: { level: place.level, name: node === place.node ? place.name : node.split('\\').pop(), node, roots },
+    // Every task of the place, each with the session working on it while that session is open.
+    tasks: tasks.map((it) => ({
+      id: it.id,
+      title: it.title,
+      detail: it.detail ?? null,
+      stage: stageOfItem(it),
+      stageAt: it.stageAt ?? it.createdAt,
+      doneAt: it.doneAt ?? null,
+      pause: it.pause ?? null,
+      issue: it.issue ?? null,
+      pr: it.pr ?? null,
+      branch: it.branch ?? null,
+      merged: stageOfItem(it) === 'done' && !it.pr && Boolean(it.base) ? it.base : null,
+      session: it.session ? { id: it.session.id, cwd: it.session.cwd, open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
+    })),
     agents: open.map((s) => {
       const stored = byId.get(s.sessionId)
       const b = normalizeBoard(stored)
@@ -340,6 +364,8 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
         total: tasks.length,
         blocked: tasks.filter((t) => t.status === 'blocked').length,
         task: active ? { id: active.id, title: active.title, status: active.status, phase: active.phase ?? null } : null,
+        // The open task (P7K2) this session works on, or null: an agent with no task of its own.
+        work: taskOf.get(s.sessionId) ?? null,
         updatedAt: Math.max(stored?.updatedAt ?? 0, s.updatedAt ?? 0),
       }
     }),
@@ -398,6 +424,7 @@ export function refreshTasks(root, now = Date.now()) {
 
 // Start a refresh in the background when the last one is a minute old, so `board agents` answers at once.
 function refreshSoon(root) {
+  if (process.env.AGENT_BOARD_NO_REFRESH) return
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
   if (now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
