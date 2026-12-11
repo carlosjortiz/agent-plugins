@@ -97,6 +97,18 @@ export function branchInfo(dir) {
   }
 }
 
+// The GitHub page of the repository holding `dir` (https://github.com/owner/repo), from its origin
+// remote in either spelling (https or git@). null outside git or for another host.
+export function webOf(dir) {
+  try {
+    const url = git(dir, ['remote', 'get-url', 'origin']).trim()
+    const m = /github\.com[/:]([^/]+)\/(.+?)(?:\.git)?\/?$/.exec(url)
+    return m ? 'https://github.com/' + m[1] + '/' + m[2] : null
+  } catch {
+    return null
+  }
+}
+
 // Whether `branch` moved past `from` and its tip is now in `base`: merged without a pull request.
 // null when git can't say (no such branch, no repository).
 export function mergedInto(repo, branch, base, from) {

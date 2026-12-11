@@ -32,7 +32,7 @@ import {
   isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, setStage, stageOfItem,
 } from './lib/model.js'
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
-import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, workingCopy } from './lib/git.js'
+import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
 
@@ -121,7 +121,7 @@ function writeItem(root, item) {
 function whereTaken(item) {
   const at = branchInfo(item.session.cwd)
   if (!at) return {}
-  const out = { repo: at.repo, branch: at.branch, base: at.base, baseSha: at.head }
+  const out = { repo: at.repo, branch: at.branch, base: at.base, baseSha: at.head, web: webOf(at.repo) }
   const issue = issueFromBranch(at.branch)
   if (issue && !item.issue) out.issue = { number: issue }
   return out
@@ -188,6 +188,8 @@ export function runOps(root, sessionId, cwd, ops) {
     for (const task of result.finished) if (task.git) task.git.stats = statsOf(task)
     const items = new Map(result.items.map((it) => [it.id, it]))
     for (const id of result.linked) Object.assign(items.get(id), whereTaken(items.get(id)))
+    // An issue or pull request linked by hand opens on the GitHub page of the repository the task belongs to.
+    for (const it of items.values()) if ((it.issue || it.pr) && it.web === undefined) it.web = webOf(it.session?.cwd ?? it.origin.home ?? it.origin.cwd)
     // A step started: the tasks this session took are under way.
     if (result.started.length) {
       const all = [...pending.filter((it) => !items.has(it.id)), ...items.values()]
@@ -338,8 +340,8 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       stageAt: it.stageAt ?? it.createdAt,
       doneAt: it.doneAt ?? null,
       pause: it.pause ?? null,
-      issue: it.issue ?? null,
-      pr: it.pr ?? null,
+      issue: it.issue ? { ...it.issue, url: it.web ? it.web + '/issues/' + it.issue.number : null } : null,
+      pr: it.pr ? { ...it.pr, url: it.pr.url ?? (it.web ? it.web + '/pull/' + it.pr.number : null) } : null,
       branch: it.branch ?? null,
       merged: stageOfItem(it) === 'done' && !it.pr && Boolean(it.base) ? it.base : null,
       session: it.session ? { id: it.session.id, cwd: it.session.cwd, open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,

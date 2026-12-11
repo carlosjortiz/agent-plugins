@@ -181,6 +181,19 @@ test('a worktree branch merged into its base without a pull request puts its tas
   assert.equal(itemOf(w, id).stage, 'done')
 })
 
+test('agents gives the GitHub pages of a task\'s issue and pull request', () => {
+  const w = world()
+  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:owner/repo.git'], { cwd: w.project })
+  const linked = deferNew(w, 'Linked by hand')
+  board(w, ['link', linked, '--issue', '12', '--pr', '57'])
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/42-x'], { cwd: w.project })
+  const taken = deferNew(w, 'Taken on a branch')
+  board(w, ['take', taken])
+  const tasks = Object.fromEntries(JSON.parse(board(w, ['agents', '--cwd', w.project]).out).tasks.map((x) => [x.id, x]))
+  assert.deepEqual([tasks[linked].issue.url, tasks[linked].pr.url], ['https://github.com/owner/repo/issues/12', 'https://github.com/owner/repo/pull/57'])
+  assert.equal(tasks[taken].issue.url, 'https://github.com/owner/repo/issues/42')
+})
+
 test('a task taken on an issue-start branch links that issue', () => {
   const w = world()
   execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
