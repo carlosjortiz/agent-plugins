@@ -13,7 +13,7 @@
 // A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done.
 //   board tasks                     every task here with its stage
 //   board task --from-session [--title t]      this session's work as a task in progress
-//   board pause P7K2 --reason "<why>"          board resume P7K2          (only a task in progress)
+//   board pause P7K2 --reason "<the third party or task it waits on>"      board resume P7K2      (only a task in progress)
 //   board stage P7K2 <backlog|todo|progress|review|done>      board link P7K2 [--issue 12] [--pr 57]
 //   board ops '<json list of operations>'
 // For programs:

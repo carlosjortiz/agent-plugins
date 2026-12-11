@@ -96,7 +96,8 @@ export function formatBoard(board) {
 //   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
 //   An item keeps its id for its whole life, through its stages (TASK_STAGES; none stored = backlog):
 //   backlog: put off, no agent yet (the Tasks panel's To do box). todo: an agent's session took it.
-//   progress: that session works on it; only here can it be paused, with a reason. review: its pull
+//   progress: that session works on it; only here can it be paused, with a reason: it waits on a third
+//   party (someone else's decision, another task that must land first), never on the person at the agent. review: its pull
 //   request is open. done: its pull request merged, its branch merged into its base, or set by hand.
 //   `branch`, `base` and `baseSha` are where the session worked when it took the item: its branch, the
 //   branch of the repository's main checkout when that is a linked worktree, and the commit it started from.
