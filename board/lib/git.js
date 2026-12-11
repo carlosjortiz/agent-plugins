@@ -51,6 +51,16 @@ function findHome(dir) {
   }
 }
 
+// The nearest folder at or above `dir` that holds a `.git`, read from the files like homeOf, or null.
+// For a linked worktree pass its home, so the answer is the repository's main working copy.
+export function repoOf(dir) {
+  const start = path.resolve(dir)
+  for (let top = start; ; top = path.dirname(top)) {
+    if (fs.existsSync(path.join(top, '.git'))) return top
+    if (path.dirname(top) === top) return null
+  }
+}
+
 function readText(file) {
   try {
     return fs.readFileSync(file, 'utf8')

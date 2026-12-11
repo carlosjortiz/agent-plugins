@@ -26,7 +26,7 @@ import {
   isFreshTurn, snapshotOf, stageOf, writtenFile,
 } from './lib/model.js'
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
-import { diffFiles, homeOf, workingCopy } from './lib/git.js'
+import { diffFiles, homeOf, repoOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
 
@@ -79,7 +79,7 @@ export function placeOf(dir) {
       break
     }
   }
-  const place = locate(cwd, workspaces, devspace)
+  const place = locate(cwd, workspaces, devspace, repoOf(cwd))
   const name = place.level === 'workspace' && place.workspace ? place.workspace : place.node.split('\\').pop()
   return { ...place, name }
 }

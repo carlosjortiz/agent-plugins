@@ -381,7 +381,8 @@ export function workspaceOf(cwd, workspaces) {
 //   devspaceDir: the nearest folder named *-devspace (or one `isDevspace` says is one), or null
 //   level: 'repo' inside <devspace>/repos/<name>, 'devspace' elsewhere in a devspace, else 'workspace'
 //   scope: the roots whose sessions count: the repo, the devspace, the workspace roots, or the folder itself
-export function locate(cwd, workspaces, devspaceDir) {
+//   repo: the git working copy that holds `cwd`, or null; inside the workspace it is the space
+export function locate(cwd, workspaces, devspaceDir, repo = null) {
   const ws = workspaceOf(cwd, workspaces)
   if (devspaceDir) {
     const rest = normPath(cwd).slice(normPath(devspaceDir).length).split('\\').filter(Boolean)
@@ -396,9 +397,12 @@ export function locate(cwd, workspaces, devspaceDir) {
     const roots = ws ? ws.roots.map(normPath) : [normPath(cwd)]
     return { level: 'workspace', workspace: ws?.name ?? null, scope: roots, node: normPath(cwd) }
   }
-  // Any other folder of the workspace (herdr-config, a tools folder) is a space of its own: the first
-  // folder under the workspace root, with everything inside it.
-  const space = root + '\\' + normPath(cwd).slice(root.length + 1).split('\\')[0]
+  // Any other folder of the workspace is a space of its own, with everything inside it: its git
+  // repository (repos side by side in a plain folder stay apart), or else the first folder under the
+  // workspace root (a tools folder).
+  const space = repo && normPath(repo) !== root && isUnder(repo, root)
+    ? normPath(repo)
+    : root + '\\' + normPath(cwd).slice(root.length + 1).split('\\')[0]
   return { level: 'space', workspace: ws.name, scope: [space], node: space }
 }
 

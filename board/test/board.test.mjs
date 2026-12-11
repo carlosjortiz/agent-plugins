@@ -244,6 +244,12 @@ test('pending follows the place: a workspace root sees it all, a space or devspa
   // A folder of the workspace that is not a devspace is a space of its own, its subfolders included.
   assert.deepEqual(seen('D:/businet/tools'), ['moved', 'tool'])
   assert.deepEqual(seen('D:/businet/tools/scripts'), ['moved', 'tool'])
+  // Repositories side by side in a plain folder are spaces of their own.
+  const repos = [item('a', 'D:/businet/repos/a'), item('aSub', 'D:/businet/repos/a/src'), item('b', 'D:/businet/repos/b')]
+  const inRepo = (cwd, repo) => pendingInScope(repos, locate(cwd, workspaces, null, repo).scope).map((it) => it.id).sort()
+  assert.deepEqual(inRepo('D:/businet/repos/a', 'D:/businet/repos/a'), ['a', 'aSub'])
+  assert.deepEqual(inRepo('D:/businet/repos/a/src', 'D:/businet/repos/a'), ['a', 'aSub'])
+  assert.deepEqual(inRepo('D:/businet/repos', null), ['a', 'aSub', 'b'])
 })
 
 test('a linked worktree belongs to its repository', async () => {
