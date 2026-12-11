@@ -336,6 +336,8 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       id: it.id,
       title: it.title,
       detail: it.detail ?? null,
+      // Where it was put off: the session's name and folder, and when.
+      from: { name: it.origin.name ?? null, cwd: it.origin.cwd, at: it.createdAt ?? null },
       stage: stageOfItem(it),
       stageAt: it.stageAt ?? it.createdAt,
       doneAt: it.doneAt ?? null,
