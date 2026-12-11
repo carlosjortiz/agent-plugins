@@ -273,8 +273,12 @@ function agentsWorld(root) {
 // each with its board's current group and kanban column, for the anchor tab's board.
 export function agentsHere(root, cwd, world = agentsWorld(root)) {
   const place = placeOf(cwd)
+  // The anchor sees its own folder and what lies inside it, never its siblings; a workspace root keeps
+  // all the workspace's roots.
+  const node = place.level === 'workspace' ? place.node : normPath(homeOf(cwd))
+  const roots = place.level === 'workspace' ? place.scope : [node]
   const byId = new Map(world.boards.map((r) => [r.sessionId, r]))
-  const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && place.scope.some((r) => isUnder(homeOf(s.cwd), r)))
+  const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && roots.some((r) => isUnder(homeOf(s.cwd), r)))
   const names = new Map()
   for (const dir of new Set(open.map((s) => s.cwd))) {
     if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
@@ -282,7 +286,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
   }
   return {
     now: Date.now(),
-    scope: { level: place.level, name: place.name, node: place.node, roots: place.scope },
+    scope: { level: place.level, name: node === place.node ? place.name : node.split('\\').pop(), node, roots },
     agents: open.map((s) => {
       const stored = byId.get(s.sessionId)
       const b = normalizeBoard(stored)

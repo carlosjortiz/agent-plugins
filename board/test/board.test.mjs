@@ -334,6 +334,25 @@ test('agents lists the open sessions inside the place, with their column, task a
   assert.equal(byId.fresh.name, 'Fresh start')
 })
 
+test('agents keeps to the asked folder when its siblings share a parent in the workspace', () => {
+  const w = world()
+  const root = path.join(w.base, 'ws')
+  const mine = path.join(root, 'repos', 'mine')
+  const sibling = path.join(root, 'repos', 'sibling')
+  fs.mkdirSync(path.join(mine, 'src'), { recursive: true })
+  fs.mkdirSync(sibling, { recursive: true })
+  fs.mkdirSync(path.join(w.base, '.config', 'herdr-app'), { recursive: true })
+  fs.writeFileSync(path.join(w.base, '.config', 'herdr-app', 'shared.json'), JSON.stringify({ workspaces: [{ name: 'ws', roots: [root] }] }))
+  running(w, 1, 'here', mine)
+  running(w, 2, 'inside', path.join(mine, 'src'))
+  running(w, 3, 'next-door', sibling)
+
+  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, USERPROFILE: w.base, HOME: w.base }
+  const v = JSON.parse(execFileSync(process.execPath, [CLI, 'agents', '--cwd', mine], { cwd: w.project, env, encoding: 'utf8' }))
+  assert.deepEqual(v.agents.map((a) => a.sessionId).sort(), ['here', 'inside'])
+  assert.deepEqual(v.scope.roots, [mine.replace(/\//g, '\\').toLowerCase()])
+})
+
 test('the gate refuses edits and long work on a request the board does not have', () => {
   const w = world()
   const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
