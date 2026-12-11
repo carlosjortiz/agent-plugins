@@ -135,6 +135,31 @@ test('task --from-session makes the current goal a task in progress of this sess
   const id = /task (P\w{4}) in progress/.exec(board(w, ['task', '--from-session']).out)[1]
   const item = itemOf(w, id)
   assert.deepEqual([item.title, item.stage, item.session.id], ['Rework the anchor', 'progress', 's1'])
+  board(w, ['add', 'Draw the cards', '--status', 'done'])
+  const tasks = JSON.parse(board(w, ['agents', '--cwd', w.project]).out).tasks
+  assert.deepEqual(tasks.find((x) => x.id === id).steps, { done: 1, total: 1 }, 'the request it came from works for it')
+})
+
+test('a task counts the steps of every request that works for it, and only those', () => {
+  const w = world()
+  const id = deferNew(w, 'Ship search')
+  const other = deferNew(w, 'Other work')
+  const taken = stepOf(board(w, ['take', id], { session: 's2' }).out)
+  board(w, ['done', taken], { session: 's2' })
+  // A later request of the session that took it works for it too.
+  board(w, ['goal', 'Work on it'], { session: 's2' })
+  board(w, ['add', 'Write it', '--status', 'done'], { session: 's2' })
+  board(w, ['add', 'Test it'], { session: 's2' })
+  // Another session's work, with no task of its own, counts for none.
+  board(w, ['goal', 'Unrelated'], { session: 's3' })
+  board(w, ['add', 'Something else', '--status', 'done'], { session: 's3' })
+  const steps = () => Object.fromEntries(JSON.parse(board(w, ['agents', '--cwd', w.project]).out).tasks.map((x) => [x.id, x.steps]))
+  assert.deepEqual(steps(), { [id]: { done: 2, total: 3 }, [other]: { done: 0, total: 0 } })
+  // Once the task is done, a new request works for nothing.
+  board(w, ['resolve', id], { session: 's2' })
+  board(w, ['goal', 'Next thing'], { session: 's2' })
+  board(w, ['add', 'Unrelated step'], { session: 's2' })
+  assert.deepEqual(steps()[id], { done: 2, total: 3 })
 })
 
 // A fake gh that answers with the JSON in the file FAKE_GH names, whatever it is asked.

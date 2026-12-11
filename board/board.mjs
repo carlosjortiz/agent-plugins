@@ -368,11 +368,15 @@ export function view(root, cwd, terminal) {
   }
 }
 
-// What every place's agents are read from: the sessions, the running ones, the tasks, and the boards and
-// session names already read. Several places share one, so asking for many costs little more.
+// What every place's agents are read from: the sessions, the running ones, the tasks with their counts of
+// steps, and the boards and session names already read. Several places share one, so asking for many
+// costs little more.
 function agentsWorld(root) {
   const db = openStore(root)
-  return { db, sessions: listSessions(db), running: [...runningSessions().values()], items: listTasks(db), boards: new Map(), names: new Map() }
+  return {
+    db, sessions: listSessions(db), running: [...runningSessions().values()], items: listTasks(db), steps: stepCounts(db, 'task'),
+    boards: new Map(), names: new Map(),
+  }
 }
 
 function boardIn(world, sessionId) {
@@ -428,6 +432,8 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       branch: it.branch ?? null,
       merged: stageOfItem(it) === 'done' && !it.pr && Boolean(it.base) ? it.base : null,
       session: it.session ? { id: it.session.id, cwd: it.session.cwd, open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
+      // The steps of every request that works for it, in any session.
+      steps: world.steps.get(it.id) ?? { done: 0, total: 0 },
     })),
     agents: open.map((s) => {
       const stored = boardIn(world, s.sessionId)
