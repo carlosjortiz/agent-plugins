@@ -13,14 +13,49 @@ function git(dir, args) {
 
 // Where `dir` belongs: inside a linked worktree, the same folder in the repository's main working
 // copy, so work done in a worktree counts as the repository's. Anywhere else, `dir` itself.
+// Read from the files git keeps, not by running git: herdr asks this for every open session many
+// times a minute, and each git process is slow to start on Windows. The nearest `.git` above `dir`
+// decides: a folder is a main working copy; a file points to a linked worktree's folder inside the
+// repository's `.git/worktrees` (its `commondir` leads back to that `.git`) or to a submodule's.
 export function homeOf(dir) {
+  const known = homes.get(dir)
+  if (known !== undefined) return known
+  const home = findHome(dir)
+  homes.set(dir, home)
+  return home
+}
+
+const homes = new Map()
+
+function findHome(dir) {
+  const start = path.resolve(dir)
+  if (!fs.existsSync(start)) return dir
+  for (let top = start; ; top = path.dirname(top)) {
+    const dot = path.join(top, '.git')
+    let stat = null
+    try {
+      stat = fs.statSync(dot)
+    } catch {}
+    if (stat?.isDirectory()) return dir
+    if (stat?.isFile()) {
+      const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(readText(dot))
+      if (!pointer) return dir
+      const admin = path.resolve(top, pointer[1])
+      const back = readText(path.join(admin, 'commondir')).trim()
+      const common = back ? path.resolve(admin, back) : admin
+      const main = path.dirname(common)
+      if (path.basename(common) !== '.git' || main === top) return dir
+      return path.join(main, path.relative(top, start))
+    }
+    if (path.dirname(top) === top) return dir
+  }
+}
+
+function readText(file) {
   try {
-    const [top, common] = git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).trim().split(/\r?\n/)
-    const main = path.resolve(path.dirname(common))
-    if (path.basename(common) !== '.git' || main === path.resolve(top)) return dir
-    return path.join(main, path.relative(path.resolve(top), path.resolve(dir)))
+    return fs.readFileSync(file, 'utf8')
   } catch {
-    return dir
+    return ''
   }
 }
 
