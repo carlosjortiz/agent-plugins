@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { loadBoard, loadSession, loadTask, openStore, saveTask, writing } from '../lib/store.js'
+import { loadBoard, loadSession, loadTask, openStore, saveTask, taskHistory, writing } from '../lib/store.js'
 
 const CLI = fileURLToPath(new URL('../board.mjs', import.meta.url))
 
@@ -184,6 +184,27 @@ test('a worktree branch merged into its base without a pull request puts its tas
   git(w.project, 'merge', '-q', '--ff-only', 'feat/no-pr')
   board(w, ['refresh-tasks'])
   assert.equal(itemOf(w, id).stage, 'done')
+})
+
+test('each stage change of a task adds one row to its history, with who made it', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/history'], { cwd: w.project })
+  const id = deferNew(w, 'Tracked')
+  board(w, ['take', id], { session: 's2' })
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  board(w, ['take', id], { session: 's2' })
+  const answer = fakeGh(w, [{ number: 8, state: 'OPEN', url: 'https://x/pull/8', closingIssuesReferences: [] }])
+  board(w, ['refresh-tasks'])
+  board(w, ['refresh-tasks'])
+  answer([{ number: 8, state: 'MERGED', url: 'https://x/pull/8', closingIssuesReferences: [] }])
+  board(w, ['refresh-tasks'])
+  const history = taskHistory(openStore(w.store), id)
+  assert.deepEqual(history.map((e) => [e.from, e.to, e.by]), [
+    [null, 'backlog', 'cli'], ['backlog', 'todo', 'cli'], ['todo', 'progress', 'hook'], ['progress', 'review', 'refresh'], ['review', 'done', 'refresh'],
+  ], 'a refused take and a refresh that finds nothing new add no row')
+  assert.ok(history.every((e, i) => e.at >= (history[i - 1]?.at ?? 0)))
+  assert.equal(history.at(-1).at, itemOf(w, id).doneAt)
 })
 
 test('agents gives the GitHub pages of a task\'s issue and pull request', () => {

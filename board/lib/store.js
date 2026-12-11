@@ -268,9 +268,20 @@ export function loadTask(db, id) {
   return row ? fromRow(TASK, row) : null
 }
 
-// Write a task. `by` names who changed it: cli, hook or refresh.
+// Write a task. A stage it wasn't in adds a row to its history, with who moved it (`by`: cli, hook,
+// refresh): every caller saves through here, so no stage change goes unrecorded.
 export function saveTask(db, item, by) {
-  upsert(db, 'tasks', TASK, toRow(TASK, { ...item, stage: stageOfItem(item) }))
+  const stage = stageOfItem(item)
+  const was = db.prepare('SELECT stage FROM tasks WHERE id = ?').get(item.id)?.stage ?? null
+  upsert(db, 'tasks', TASK, toRow(TASK, { ...item, stage }))
+  if (stage === was) return
+  db.prepare('INSERT INTO task_events (task_id, at, from_stage, to_stage, by) VALUES (?, ?, ?, ?, ?)')
+    .run(item.id, item.stageAt ?? item.createdAt, was, stage, by)
+}
+
+// A task's stage changes, oldest first: [{ at, from, to, by }], `from` null when it was made.
+export function taskHistory(db, id) {
+  return db.prepare('SELECT at, from_stage AS "from", to_stage AS "to", by FROM task_events WHERE task_id = ? ORDER BY at, rowid').all(id).map((r) => ({ ...r }))
 }
 
 // Delete the sessions untouched since `before` (with their boards) and the tasks done before it.
