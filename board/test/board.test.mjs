@@ -132,6 +132,55 @@ test('task --from-session makes the current goal a task in progress of this sess
   assert.deepEqual([item.title, item.stage, item.session.id], ['Rework the anchor', 'progress', 's1'])
 })
 
+// A fake gh that answers with the JSON in the file FAKE_GH names, whatever it is asked.
+function fakeGh(w, answer) {
+  const script = path.join(w.base, 'gh.mjs')
+  const file = path.join(w.base, 'gh.json')
+  fs.writeFileSync(script, "import fs from 'node:fs'\nprocess.stdout.write(fs.readFileSync(process.env.FAKE_GH, 'utf8'))\n")
+  fs.writeFileSync(file, JSON.stringify(answer))
+  process.env.AGENT_BOARD_GH = JSON.stringify([process.execPath, script])
+  process.env.FAKE_GH = file
+  return (next) => fs.writeFileSync(file, JSON.stringify(next))
+}
+
+test('an open pull request puts a task in review, and its merge in done', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/session-search'], { cwd: w.project })
+  const id = deferNew(w, 'Search ranking')
+  board(w, ['take', id])
+  const answer = fakeGh(w, [{ number: 57, state: 'OPEN', url: 'https://x/pull/57', closingIssuesReferences: [{ number: 15 }] }])
+  board(w, ['refresh-tasks'])
+  let item = itemOf(w, id)
+  assert.deepEqual([item.stage, item.pr.number, item.issue], ['review', 57, { number: 15 }])
+  answer([{ number: 57, state: 'MERGED', url: 'https://x/pull/57', closingIssuesReferences: [] }])
+  board(w, ['refresh-tasks'])
+  item = itemOf(w, id)
+  assert.equal(item.stage, 'done')
+  assert.ok(item.doneAt > 0)
+})
+
+test('a worktree branch merged into its base without a pull request puts its task in done', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  fakeGh(w, [])
+  const tree = path.join(w.base, 'tree')
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'feat/no-pr', tree], { cwd: w.project })
+  const id = deferNew(w, 'Direct merge')
+  board(w, ['take', id, '--cwd', tree], { session: 's9' })
+  const taken = itemOf(w, id)
+  assert.deepEqual([taken.branch, taken.base !== null, taken.stage], ['feat/no-pr', true, 'todo'])
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, id).stage, 'todo') // nothing new on the branch yet
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd })
+  git(tree, 'commit', '-q', '--allow-empty', '-m', 'work')
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, id).stage, 'todo') // committed, not merged
+  git(w.project, 'merge', '-q', '--ff-only', 'feat/no-pr')
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, id).stage, 'done')
+})
+
 test('a task taken on an issue-start branch links that issue', () => {
   const w = world()
   execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })

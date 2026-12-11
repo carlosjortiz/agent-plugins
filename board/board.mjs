@@ -22,16 +22,17 @@
 //   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
 //   board agents --cwd <dir>...    prints the open sessions of the place and their kanban column as JSON (several --cwd: { places })
 //   board session-delete <id> --cwd <dir>
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normalizeBoard, normPath, pendingInScope, sessionName,
-  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, stageOfItem,
+  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, setStage, stageOfItem,
 } from './lib/model.js'
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
-import { branchInfo, diffFiles, homeOf, repoOf, workingCopy } from './lib/git.js'
+import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
 
@@ -345,6 +346,66 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
   }
 }
 
+// ---------- tasks and GitHub ----------
+
+const REFRESH_EVERY = 60 * 1000
+const OPEN_STAGES = ['todo', 'progress', 'review']
+
+// gh, or the command AGENT_BOARD_GH names as a JSON list (tests use a fake). null when it can't run.
+function gh(args, cwd) {
+  const cmd = process.env.AGENT_BOARD_GH ? JSON.parse(process.env.AGENT_BOARD_GH) : ['gh']
+  try {
+    return JSON.parse(execFileSync(cmd[0], [...cmd.slice(1), ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000, windowsHide: true }))
+  } catch {
+    return null
+  }
+}
+
+// What GitHub and git say of an open task now: its pull request (found by its branch, else the one
+// linked by hand), the issue that request closes, and the stage they put it in. {} when nothing new.
+export function checkTask(item) {
+  const out = {}
+  const fields = 'number,state,url,closingIssuesReferences'
+  let pr = item.branch && item.branch !== item.base ? gh(['pr', 'list', '--head', item.branch, '--state', 'all', '--limit', '1', '--json', fields], item.repo)?.[0] : null
+  if (!pr && item.pr?.number) pr = gh(['pr', 'view', String(item.pr.number), '--json', fields], item.repo)
+  if (pr?.number) {
+    out.pr = { number: pr.number, url: pr.url, state: pr.state }
+    const closes = pr.closingIssuesReferences?.[0]?.number
+    if (closes && !item.issue) out.issue = { number: closes }
+    if (pr.state === 'MERGED') out.stage = 'done'
+    else if (pr.state === 'OPEN' && stageOfItem(item) !== 'review') out.stage = 'review'
+  } else if (item.base && item.baseSha && mergedInto(item.repo, item.branch, item.base, item.baseSha)) out.stage = 'done'
+  return out
+}
+
+// Bring every open task of a repository up to date with GitHub and git, each under its lock.
+export function refreshTasks(root, now = Date.now()) {
+  for (const stored of listPending(root)) {
+    if (!stored?.id || !OPEN_STAGES.includes(stageOfItem(stored)) || !stored.repo) continue
+    const found = checkTask(stored)
+    if (!Object.keys(found).length) continue
+    const file = pendingFile(root, stored.id)
+    withLock(file, () => {
+      const item = readJson(file)
+      if (!item || !OPEN_STAGES.includes(stageOfItem(item))) return
+      if (found.pr && JSON.stringify(found.pr) !== JSON.stringify(item.pr)) item.pr = found.pr
+      if (found.issue && !item.issue) item.issue = found.issue
+      if (found.stage) setStage(item, found.stage, now)
+      writeJson(file, item)
+    })
+  }
+}
+
+// Start a refresh in the background when the last one is a minute old, so `board agents` answers at once.
+function refreshSoon(root) {
+  const stamp = cacheFile(root, 'tasks-refresh')
+  const now = Date.now()
+  if (now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
+  if (!listPending(root).some((it) => OPEN_STAGES.includes(stageOfItem(it)) && it.repo)) return
+  writeJson(stamp, { at: now })
+  spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
+}
+
 // ---------- commands ----------
 
 const SHORTCUTS = {
@@ -418,11 +479,16 @@ async function main() {
   }
   if (command === 'agents') {
     // Several --cwd: one answer per place, keyed by the folder as given, read in one run.
+    refreshSoon(root)
     const cwds = [flags.cwd].flat().filter((c) => typeof c === 'string')
     if (cwds.length > 1) {
       const world = agentsWorld(root)
       process.stdout.write(JSON.stringify({ now: Date.now(), places: Object.fromEntries(cwds.map((c) => [c, agentsHere(root, c, world)])) }))
     } else process.stdout.write(JSON.stringify(agentsHere(root, cwds[0] ?? process.cwd())))
+    return
+  }
+  if (command === 'refresh-tasks') {
+    refreshTasks(root)
     return
   }
   if (command === 'session-delete') {
