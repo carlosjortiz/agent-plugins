@@ -679,16 +679,88 @@ test('a write retries a rename Windows refuses for a moment, and never leaves it
   assert.deepEqual(fs.readdirSync(dir), ['b.json'])
 })
 
-test('reading the sessions twice leaves the titles cache as it was', () => {
+// herdr's Tasks tab watches the store's folder and reads it again on any change: a read that touched a
+// file there (a titles cache rewritten, a WAL database's shared memory) would make it read forever.
+test('reading the board twice leaves every file of the store as it was', async () => {
   const w = world()
   running(w, 1, 'busy', w.project)
   transcript(w, w.project, 'busy', [{ type: 'mode', timestamp: '2026-03-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'ai-title', aiTitle: 'Busy' }])
-  board(w, ['agents', '--cwd', w.project])
-  const cache = path.join(w.store, 'cache')
-  const [name] = fs.readdirSync(cache)
-  const first = fs.statSync(path.join(cache, name)).mtimeMs
-  board(w, ['agents', '--cwd', w.project])
-  assert.equal(fs.statSync(path.join(cache, name)).mtimeMs, first)
+  board(w, ['goal', 'Watched'], { session: 'busy' })
+  board(w, ['add', 'Step', '--status', 'in_progress'], { session: 'busy' })
+  const read = () => {
+    board(w, ['agents', '--cwd', w.project])
+    board(w, ['view', '--cwd', w.project, '--terminal', 't1'])
+  }
+  const files = () => fs.readdirSync(w.store, { recursive: true }).sort().map((name) => {
+    const stat = fs.statSync(path.join(w.store, name))
+    return [name, stat.size, stat.mtimeMs]
+  })
+  read()
+  const first = files()
+  assert.ok(first.some(([name]) => name.startsWith('cache')), 'the titles were read')
+  const events = []
+  const watcher = fs.watch(w.store, { recursive: true }, (type, name) => events.push(type + ' ' + name))
+  read()
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  watcher.close()
+  assert.deepEqual(events, [], 'a watcher of the folder saw nothing')
+  assert.deepEqual(files(), first)
+})
+
+test('a step or group is named by its number, with or without #', () => {
+  const w = world()
+  board(w, ['goal', 'Ids'])
+  board(w, ['add', 'One'])
+  board(w, ['add', 'Two'])
+  board(w, ['start', '#2', '--phase', 'coding'])
+  board(w, ['done', '2'])
+  board(w, ['update', '#3', '--title', 'Two, renamed'])
+  board(w, ['block', '3', '--note', 'waits'])
+  assert.match(board(w, ['add', 'Before two', '--before', '#3']).out, /added #4\n/)
+  assert.match(board(w, ['add', 'In group one', '--group', '#1']).out, /added #5\n/)
+  board(w, ['add', 'Gone'])
+  board(w, ['remove', '#6'])
+  board(w, ['add', 'Later'])
+  board(w, ['fail', '#7', '--note', 'no'])
+  board(w, ['add', 'Put off'])
+  assert.match(board(w, ['defer', '#8']).out, /deferred #8 as P\w{4}\n/)
+  board(w, ['add', 'By ops'])
+  board(w, ['ops', JSON.stringify([{ op: 'update', id: 9, status: 'done' }])])
+  assert.match(board(w, ['list']).out, /#1 Goal: Ids\n#2 ✔ One\n#4 ○ Before two\n#3 ⏸ Two, renamed\n#5 ○ In group one\n#7 ✖ Later\n#9 ✔ By ops\n/)
+  // An old id, and an id a shell took for a comment, answer with what to write instead.
+  assert.match(board(w, ['done', 'TA1']).out, /TA1 is not an id: ids are numbers now, like 12 \(board list shows them\)\./)
+  assert.match(board(w, ['done']).out, /needs an id, like 12 \(a shell reads #12 as a comment: write 12 or "#12"\)/)
+  // One sequence: a step's number names no group.
+  assert.match(board(w, ['add', 'x', '--group', '2']).out, /no group #2\./)
+})
+
+test('two processes writing one board at once lose no write', async () => {
+  const w = world()
+  board(w, ['add', 'Running', '--status', 'in_progress'])
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  // Each process waits for the same moment, then counts 150 tool calls of s2's turn in the gate, logs
+  // 20 tool calls on s1's running step and adds 20 steps: reads, changes and writes that overlap.
+  const script = path.join(w.base, 'writer.mjs')
+  fs.writeFileSync(script, [
+    "import { handleGate, handleHook, runOps } from " + JSON.stringify(new URL('../board.mjs', import.meta.url).href),
+    'const [root, project, tag, at] = process.argv.slice(2)',
+    'while (Date.now() < Number(at));',
+    "for (let i = 0; i < 150; i++) handleGate(root, { session_id: 's2', hook_event_name: 'PreToolUse', cwd: project, tool_name: 'Read', tool_input: {} })",
+    'for (let i = 0; i < 20; i++) {',
+    "  handleHook(root, { session_id: 's1', hook_event_name: 'PreToolUse', cwd: project, tool_name: 'Bash', tool_input: { description: tag + '-' + i } })",
+    "  runOps(root, 's1', project, [{ op: 'add', title: tag + ' step ' + i }])",
+    '}',
+  ].join('\n'))
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: w.claude }
+  const at = String(Date.now() + 1500)
+  const run = (tag) => new Promise((resolve) => spawn(process.execPath, [script, w.store, w.project, tag, at], { env, stdio: 'inherit' }).on('exit', resolve))
+  assert.deepEqual(await Promise.all([run('a'), run('b')]), [0, 0])
+  const record = boardOf(w)
+  const expected = (what) => ['a', 'b'].flatMap((tag) => Array.from({ length: 20 }, (_, i) => what(tag, i)))
+  assert.deepEqual(record.tasks.slice(1).map((t) => t.title).sort(), expected((tag, i) => tag + ' step ' + i).sort(), 'every step added')
+  assert.equal(new Set(record.tasks.map((t) => t.id)).size, 41, 'each with its own id')
+  assert.deepEqual(record.tasks[0].ops.map((o) => o.label).sort(), expected((tag, i) => 'running ' + tag + '-' + i).sort(), 'every tool call of the running step')
+  assert.equal(loadSession(openStore(w.store), 's2').turn.calls, 300, 'every call the gate counted')
 })
 
 test('agents with several --cwd answers each place as agents with one would', () => {
