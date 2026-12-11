@@ -64,6 +64,7 @@ export function sessionsHere(cwd, { selfId = null, records = [], cache = null, d
   const folder = transcriptDir(cwd, dir)
   const running = runningSessions(dir)
   const known = (cache && readJson(cache)) || {}
+  const before = JSON.stringify(known)
   let entries = []
   try {
     entries = fs.readdirSync(folder, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith('.jsonl'))
@@ -93,7 +94,12 @@ export function sessionsHere(cwd, { selfId = null, records = [], cache = null, d
     })
   }
   for (const id of Object.keys(known)) if (!entries.some((e) => e.name === id + '.jsonl')) delete known[id]
-  if (cache) writeJson(cache, known)
+  // The cache only saves rescanning: write it when it changed, and never fail a read over it.
+  if (cache && JSON.stringify(known) !== before) {
+    try {
+      writeJson(cache, known)
+    } catch {}
+  }
   // This session, then the other open ones, then the closed ones; each group by start date, newest first.
   const rank = (s) => (s.id === selfId ? 0 : s.running ? 1 : 2)
   return list.sort((a, b) => rank(a) - rank(b) || b.startedAt - a.startedAt)

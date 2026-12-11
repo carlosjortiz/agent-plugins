@@ -21,11 +21,27 @@ export function readJson(file) {
   }
 }
 
+// Windows refuses a rename while another process (a reader, the antivirus) still holds the target
+// open. Try again for a moment, then give up without leaving the temp file behind.
+const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
 export function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + '.' + process.pid + '.tmp'
   fs.writeFileSync(tmp, JSON.stringify(value))
-  fs.renameSync(tmp, file)
+  for (let wait = 10; ; wait *= 2) {
+    try {
+      fs.renameSync(tmp, file)
+      return
+    } catch (error) {
+      if (!BUSY.has(error.code) || wait > 640) {
+        removeFile(tmp)
+        throw error
+      }
+      pause(wait)
+    }
+  }
 }
 
 export function removeFile(file) {

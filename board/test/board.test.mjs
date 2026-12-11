@@ -374,3 +374,40 @@ test('the gate keeps the turn open while a task is in progress', () => {
   board(w, ['done', 'TA1'])
   assert.equal(gate({ hook_event_name: 'Stop' }), '')
 })
+
+test('a write retries a rename Windows refuses for a moment, and never leaves its temp file', async () => {
+  const { writeJson } = await import('../lib/store.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-write-'))
+  const file = path.join(dir, 'b.json')
+  const rename = fs.renameSync
+  const refuse = (times) => {
+    let left = times
+    fs.renameSync = (from, to) => {
+      if (left-- > 0) throw Object.assign(new Error('busy'), { code: 'EPERM' })
+      return rename(from, to)
+    }
+  }
+  try {
+    refuse(2)
+    writeJson(file, { n: 1 })
+    assert.deepEqual(read(file), { n: 1 })
+    refuse(100)
+    assert.throws(() => writeJson(file, { n: 2 }), { code: 'EPERM' })
+    assert.deepEqual(read(file), { n: 1 })
+  } finally {
+    fs.renameSync = rename
+  }
+  assert.deepEqual(fs.readdirSync(dir), ['b.json'])
+})
+
+test('reading the sessions twice leaves the titles cache as it was', () => {
+  const w = world()
+  running(w, 1, 'busy', w.project)
+  transcript(w, w.project, 'busy', [{ type: 'mode', timestamp: '2026-03-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'ai-title', aiTitle: 'Busy' }])
+  board(w, ['agents', '--cwd', w.project])
+  const cache = path.join(w.store, 'cache')
+  const [name] = fs.readdirSync(cache)
+  const first = fs.statSync(path.join(cache, name)).mtimeMs
+  board(w, ['agents', '--cwd', w.project])
+  assert.equal(fs.statSync(path.join(cache, name)).mtimeMs, first)
+})
