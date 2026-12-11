@@ -8,7 +8,7 @@ const UNCOUNTED = new Set(['AskUserQuestion', 'ToolSearch'])
 const BOARD_CALL = /(^|&&|\|\||;|\n)\s*board(\s|$)/
 
 const NO_BOARD = 'The board has nothing for this request yet. Run `board goal "<request>"` and one `board add "<step>"` per step, '
-  + 'or `board add "<step>" --group TA` / `board start TA2` when it continues earlier work; then retry this call. '
+  + 'or `board add "<step>" --group <request number>` / `board start <step number>` when it continues earlier work; then retry this call. '
   + 'Only a request answered in ' + FREE_CALLS + ' tool calls or fewer, with no edits, goes without a board.'
 
 export function isBoardCall(tool, input) {
