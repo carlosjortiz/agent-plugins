@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// board: a task board for coding agents, kept as plain files in ~/.agent-board and shown by the herdr "Tasks" panel.
+// board: a task board for coding agents, kept in one SQLite database (~/.agent-board/board.db) and shown by the herdr "Tasks" panel.
 //
 // Usage (the session comes from $CLAUDE_CODE_SESSION_ID, or --session <id>):
-//   board goal "<text>" [--same]      a new goal opens a new group (TA, TB...); --same renames the current one
-//   board add "<title>" [--status s] [--phase p] [--detail d] [--before TA2] [--group TA]   prints its id: TB1 is group TB's first task
-//   board update TA2 [--status s] [--phase p] [--detail d] [--note n] [--title t]
-//   board start TA2 [--phase p]      board done TA2 [--detail d]
-//   board block TA2 --note "<what decision or thing it waits for>"      board fail TA2 --note "<why it failed>"
-//   board remove TA2                 board list                      board pending
-//   board defer [TA3] [--title t] [--detail "<context for a later session>"]
+//   board goal "<text>" [--same]      a new goal opens a new group (one per request); --same renames the current one
+//   board add "<title>" [--status s] [--phase p] [--detail d] [--before 12] [--group 11]   prints the step's id
+//   board update 12 [--status s] [--phase p] [--detail d] [--note n] [--title t]
+//   board start 12 [--phase p]      board done 12 [--detail d]
+//   board block 12 --note "<what decision or thing it waits for>"      board fail 12 --note "<why it failed>"
+//   board remove 12                 board list                      board pending
+//   board defer [12] [--title t] [--detail "<context for a later session>"]
 //   board take P7K2                 board resolve P7K2
+// Groups and steps share one sequence of numbers, so 12 names one thing. Text shows it as #12: write 12 in a
+// shell, where # starts a comment.
 // A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done.
 //   board tasks                     every task here with its stage
 //   board task --from-session [--title t]      this session's work as a task in progress
@@ -28,10 +30,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normalizeBoard, normPath, pendingInScope, sessionName,
-  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, setStage, stageOfItem,
+  addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normPath, pendingInScope, sessionName,
+  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
 } from './lib/model.js'
-import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
+import {
+  activeStep, cacheFile, deleteBoard, listSessions, listTasks, loadBoard, loadSession, loadStep, loadTask, nextId,
+  openStore, prune, readJson, rootDir, saveBoard, saveSession, saveStepLog, saveTask, stepCounts, writeJson, writing,
+} from './lib/store.js'
 import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
@@ -96,11 +101,6 @@ function placeName(item) {
   return { node: p.node, name: p.name }
 }
 
-// The stored pending items that belong inside `scope`.
-function pendingAt(root, scope) {
-  return pendingInScope(listPending(root).filter((it) => it?.id && it.origin?.cwd), scope)
-}
-
 function newPendingId(now, taken) {
   let n = Math.floor(now / 7) % 1679616
   let id
@@ -108,12 +108,6 @@ function newPendingId(now, taken) {
   while (taken.has(id))
   taken.add(id)
   return id
-}
-
-// Write a task item under its own lock, so a refresh from GitHub and a command never interleave.
-function writeItem(root, item) {
-  const file = pendingFile(root, item.id)
-  withLock(file, () => writeJson(file, item))
 }
 
 // Where the session that takes a task works: its repository, branch and starting commit, its base when
@@ -129,34 +123,44 @@ function whereTaken(item) {
 
 // ---------- the board of one session ----------
 
-function freshRecord(sessionId, cwd) {
-  return { sessionId, agent: process.env.CLAUDECODE ? 'claude-code' : process.env.AGENT_BOARD_AGENT || null, terminal: null, cwd, updatedAt: 0, goal: '', tasks: [], activity: null }
+function freshSession(sessionId, cwd) {
+  return { sessionId, agent: process.env.CLAUDECODE ? 'claude-code' : process.env.AGENT_BOARD_AGENT || null, cwd, updatedAt: 0 }
 }
 
-// Read, change and write a session's board under its lock. `change` returns what to print.
-function withBoard(root, sessionId, cwd, change) {
-  const file = boardFile(root, sessionId)
-  return withLock(file, () => {
-    const stored = readJson(file)
-    const record = stored ? { ...stored, ...normalizeBoard(stored) } : freshRecord(sessionId, cwd)
-    delete record.nextId // one counter per group now (normalizeBoard)
-    if (!record.cwd) record.cwd = cwd
-    if (process.env.HC_TERMINAL_ID) record.terminal = process.env.HC_TERMINAL_ID
-    const out = change(record)
+const freshBoard = (sessionId, cwd) => ({ ...freshSession(sessionId, cwd), goal: '', groups: [], tasks: [] })
+
+// A session's row as this process sees it: made on first sight, with its folder and herdr terminal.
+function sessionHere(stored, sessionId, cwd) {
+  const session = stored ?? freshSession(sessionId, cwd)
+  if (!session.cwd) session.cwd = cwd
+  if (process.env.HC_TERMINAL_ID) session.terminal = process.env.HC_TERMINAL_ID
+  return session
+}
+
+// Change a session's own fields (activity, turn) in a write transaction. `change` returns what to
+// answer; { skipWrite } leaves the session as it was.
+function withSession(db, sessionId, cwd, change) {
+  return writing(db, () => {
+    const session = sessionHere(loadSession(db, sessionId), sessionId, cwd)
+    const out = change(session)
     if (out?.skipWrite) return out
-    record.updatedAt = Date.now()
-    writeJson(file, record)
+    session.updatedAt = Date.now()
+    saveSession(db, session)
     return out
   })
 }
 
-function snapshotTask(task, dir) {
+// The working copy that holds `dir` and its changes now, unless `step` already has them. Git is slow,
+// so this runs outside any write transaction: every session's hooks wait while one is open.
+function snapshotFor(step, dir) {
   const root = dir && workingCopy(dir)
-  if (!root) return
-  const key = normPath(root)
-  task.git = task.git ?? { snaps: {} }
-  if (task.git.snaps[key]) return
-  task.git.snaps[key] = { path: root, snap: snapshotOf(diffFiles(root)) }
+  if (!root || step.git?.snaps?.[normPath(root)]) return null
+  return { key: normPath(root), path: root, snap: snapshotOf(diffFiles(root)) }
+}
+
+function addSnapshot(step, s) {
+  step.git = step.git ?? { snaps: {} }
+  step.git.snaps[s.key] ??= { path: s.path, snap: s.snap }
 }
 
 function statsOf(task) {
@@ -172,59 +176,120 @@ function selfName(root, record) {
   return here.find((s) => s.id === record.sessionId)?.name ?? sessionName({}, null, record, record.sessionId)
 }
 
+class Refused extends Error {}
+
 // Apply board operations for a session, with pending items and git numbers. Returns the text to print.
+// Three steps, so the write lock is held only for the database work: read what the command needs from
+// transcripts, apply the operations in one transaction, then add what git says in a second one.
 export function runOps(root, sessionId, cwd, ops) {
+  const db = openStore(root)
   const place = placeOf(cwd)
-  return withBoard(root, sessionId, cwd, (record) => {
-    const now = Date.now()
-    const pending = pendingAt(root, place.scope)
-    const taken = new Set(listPending(root).map((it) => it.id))
-    const origin = { sessionId, cwd: record.cwd, home: homeOf(record.cwd), name: selfName(root, record) }
-    const result = applyOps(record, ops, now, { pending, origin, makeId: () => newPendingId(now, taken) })
-    if (result.error) return { error: result.error, skipWrite: true }
-    Object.assign(record, result.board)
-    if (result.changed && record.turn) record.turn.planned = true
-    for (const task of result.started) snapshotTask(task, record.cwd)
-    for (const task of result.finished) if (task.git) task.git.stats = statsOf(task)
-    const items = new Map(result.items.map((it) => [it.id, it]))
-    for (const id of result.linked) Object.assign(items.get(id), whereTaken(items.get(id)))
+  const seen = sessionHere(loadBoard(db, sessionId) ?? freshBoard(sessionId, cwd), sessionId, cwd)
+  const origin = { sessionId, cwd: seen.cwd, home: homeOf(seen.cwd), name: selfName(root, seen) }
+  let done
+  try {
+    done = writing(db, () => {
+      const now = Date.now()
+      const before = loadBoard(db, sessionId)
+      const record = sessionHere(before ? { ...before } : freshBoard(sessionId, cwd), sessionId, cwd)
+      const tasks = listTasks(db)
+      const taken = new Set(tasks.map((it) => it.id))
+      const result = applyOps(record, ops, now, {
+        pending: pendingInScope(tasks, place.scope),
+        mine: tasks.filter((it) => it.session?.id === sessionId),
+        origin,
+        makeId: () => newPendingId(now, taken),
+        nextId: () => nextId(db),
+      })
+      if (result.error) throw new Refused(result.error)
+      for (const it of result.items) saveTask(db, it, 'cli')
+      // A step started: the tasks this session took are under way.
+      if (result.started.length) {
+        const latest = new Map([...tasks, ...result.items].map((it) => [it.id, it]))
+        for (const it of advanceTaken([...latest.values()], sessionId, now)) saveTask(db, it, 'cli')
+      }
+      const board = result.board
+      if (result.changed) {
+        if (board.turn) board.turn = { ...board.turn, planned: true }
+        board.updatedAt = now
+        saveBoard(db, before, board)
+      }
+      return { board, result }
+    })
+  } catch (error) {
+    if (error instanceof Refused) return { error: error.message }
+    throw error
+  }
+  const { board, result } = done
+  // What git says: a snapshot of the working copy for each step started, the changes made while each
+  // finished step ran, and where the session that took a task works.
+  const steps = new Map()
+  for (const step of result.started) {
+    const snap = snapshotFor(step, board.cwd)
+    if (snap) steps.set(step.id, { snap })
+  }
+  for (const step of result.finished) {
+    const { snap } = steps.get(step.id) ?? {}
+    if (!step.git && !snap) continue
+    const git = { snaps: { ...step.git?.snaps, ...(snap ? { [snap.key]: { path: snap.path, snap: snap.snap } } : {}) } }
+    steps.set(step.id, { snap, stats: statsOf({ git }) })
+  }
+  const facts = new Map()
+  for (const it of result.items) {
+    const found = result.linked.includes(it.id) ? whereTaken(it) : {}
     // An issue or pull request linked by hand opens on the GitHub page of the repository the task belongs to.
-    for (const it of items.values()) if ((it.issue || it.pr) && it.web === undefined) it.web = webOf(it.session?.cwd ?? it.origin.home ?? it.origin.cwd)
-    // A step started: the tasks this session took are under way.
-    if (result.started.length) {
-      const all = [...pending.filter((it) => !items.has(it.id)), ...items.values()]
-      for (const it of advanceTaken(all, sessionId, now)) items.set(it.id, it)
-    }
-    for (const item of items.values()) writeItem(root, item)
-    return { text: [...result.lines, '', formatBoard(record)].join('\n'), skipWrite: !result.changed }
-  })
+    if ((it.issue || it.pr || found.issue) && (found.web ?? it.web) == null) found.web = webOf(it.session?.cwd ?? it.origin.home ?? it.origin.cwd)
+    if (Object.keys(found).length) facts.set(it.id, found)
+  }
+  if (steps.size || facts.size) {
+    writing(db, () => {
+      for (const [id, { snap, stats }] of steps) {
+        const step = loadStep(db, id)
+        if (!step) continue
+        if (snap) addSnapshot(step, snap)
+        if (stats) step.git = { ...step.git, stats }
+        saveStepLog(db, step)
+      }
+      for (const [id, found] of facts) {
+        const item = loadTask(db, id)
+        if (!item) continue
+        if (item.issue) delete found.issue
+        saveTask(db, Object.assign(item, found), 'cli')
+      }
+    })
+  }
+  return { text: [...result.lines, '', formatBoard(board)].join('\n') }
 }
 
 // ---------- Claude Code hooks ----------
 
 export function handleHook(root, input) {
   if (!input?.session_id || input.agent_id) return // subagents do not touch the board
+  const db = openStore(root)
+  const sessionId = input.session_id
   const event = input.hook_event_name
   const cwd = input.cwd || process.cwd()
   if (event === 'PreToolUse') {
     const call = { tool: input.tool_name, ...(input.tool_input ?? {}) }
-    withBoard(root, input.session_id, cwd, (record) => {
-      const label = describeCall(call)
-      record.activity = { text: label, at: Date.now() }
-      const task = record.tasks.find((t) => t.status === 'in_progress')
-      if (task) {
-        task.ops = [...(task.ops ?? []), { label, at: Date.now() }].slice(-KEEP_OPS)
-        const file = writtenFile(call)
-        if (file) snapshotTask(task, path.dirname(path.resolve(cwd, file)))
-      }
+    const label = describeCall(call)
+    const at = Date.now()
+    const file = writtenFile(call)
+    const active = file && activeStep(db, sessionId)
+    const snap = active ? snapshotFor(active, path.dirname(path.resolve(cwd, file))) : null
+    withSession(db, sessionId, cwd, (session) => {
+      session.activity = { text: label, at }
+      const step = activeStep(db, sessionId)
+      if (!step) return
+      step.ops = [...(step.ops ?? []), { label, at }].slice(-KEEP_OPS)
+      if (snap) addSnapshot(step, snap)
+      saveStepLog(db, step)
     })
   } else if (event === 'SessionStart') {
-    withBoard(root, input.session_id, cwd, (record) => {
-      record.cwd = record.cwd || cwd
-      record.transcript = input.transcript_path ?? record.transcript ?? null
+    withSession(db, sessionId, cwd, (session) => {
+      session.transcript = input.transcript_path ?? session.transcript ?? null
     })
   } else if (event === 'Stop' || event === 'SessionEnd') {
-    if (fs.existsSync(boardFile(root, input.session_id))) withBoard(root, input.session_id, cwd, (record) => { record.activity = null })
+    if (loadSession(db, sessionId)) withSession(db, sessionId, cwd, (session) => { session.activity = null })
   }
 }
 
@@ -232,31 +297,41 @@ export function handleHook(root, input) {
 // Returns the hook's JSON answer, or null to let the call through.
 export function handleGate(root, input) {
   if (!input?.session_id || input.agent_id) return null
+  const db = openStore(root)
+  const sessionId = input.session_id
   const event = input.hook_event_name
   const cwd = input.cwd || process.cwd()
-  const file = boardFile(root, input.session_id)
   if (event === 'UserPromptSubmit') {
     const now = Date.now()
-    withBoard(root, input.session_id, cwd, (record) => { record.turn = { at: now, calls: 0, planned: false } })
-    // The session got a request: the tasks it took are under way.
-    for (const it of advanceTaken(listPending(root).filter((x) => x?.id), input.session_id, now)) writeItem(root, it)
+    withSession(db, sessionId, cwd, (session) => {
+      session.turn = { at: now, calls: 0, planned: false }
+      // The session got a request: the tasks it took are under way.
+      for (const it of advanceTaken(listTasks(db, sessionId), sessionId, now)) saveTask(db, it, 'hook')
+    })
     return null
   }
-  if (event === 'PreToolUse' && fs.existsSync(file)) {
-    return withBoard(root, input.session_id, cwd, (record) => {
-      const { turn, deny } = gateTool(record.turn, input.tool_name, input.tool_input)
-      if (turn === record.turn) return { skipWrite: true }
-      record.turn = turn
+  const seen = loadSession(db, sessionId)
+  if (!seen) return null
+  if (event === 'PreToolUse') {
+    // Most calls leave the turn as it is (it is planned): answer them without the write lock.
+    if (gateTool(seen.turn, input.tool_name, input.tool_input).turn === seen.turn) return null
+    return withSession(db, sessionId, cwd, (session) => {
+      const { turn, deny } = gateTool(session.turn, input.tool_name, input.tool_input)
+      if (turn === session.turn) return { skipWrite: true }
+      session.turn = turn
       return deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: deny } } : null
     })
   }
-  if (event === 'Stop' && fs.existsSync(file)) {
-    const reason = gateStop(readJson(file), input.stop_hook_active)
+  if (event === 'Stop') {
+    const open = (loadBoard(db, sessionId)?.tasks ?? []).map((t) => ({ id: t.id, status: t.status }))
+    const reason = gateStop({ turn: seen.turn, tasks: open }, input.stop_hook_active)
     if (reason) return { decision: 'block', reason }
-    withBoard(root, input.session_id, cwd, (record) => {
-      if (!record.turn) return { skipWrite: true }
-      record.turn = { ...record.turn, ended: Date.now() }
-    })
+    if (seen.turn) {
+      withSession(db, sessionId, cwd, (session) => {
+        if (!session.turn) return { skipWrite: true }
+        session.turn = { ...session.turn, ended: Date.now() }
+      })
+    }
   }
   return null
 }
@@ -265,43 +340,44 @@ export function handleGate(root, input) {
 
 export function view(root, cwd, terminal) {
   const now = Date.now()
+  const db = openStore(root)
+  prune(db, now - KEEP_DAYS * DAY)
   const place = placeOf(cwd)
-  const records = listBoards(root)
-  for (const r of records) if (now - (r.updatedAt ?? 0) > KEEP_DAYS * DAY) removeFile(boardFile(root, r.sessionId))
-  for (const it of listPending(root)) if (it?.doneAt && now - it.doneAt > KEEP_DAYS * DAY) removeFile(pendingFile(root, it.id))
+  const records = listSessions(db)
   const running = runningSessions()
   // This session: the board of the agent in the focused terminal.
   const mine = terminal
     ? records.filter((r) => r.terminal === terminal && running.has(r.sessionId)).sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
     : null
-  let current = null
-  if (mine) {
-    current = { ...mine, ...normalizeBoard(mine) }
-    for (const task of current.tasks) if (task.status === 'in_progress' && task.git) task.liveStats = statsOf(task)
-  }
+  const current = mine ? loadBoard(db, mine.sessionId) : null
+  if (current) for (const task of current.tasks) if (task.status === 'in_progress' && task.git) task.liveStats = statsOf(task)
   const sessions = sessionsHere(cwd, { selfId: current?.sessionId ?? null, records, cache: cacheFile(root, 'titles-' + normPath(cwd).replace(/[^a-z0-9]/g, '-')) })
   const byId = new Map(records.map((r) => [r.sessionId, r]))
+  const counts = stepCounts(db, 'session')
   return {
     now,
     scope: { level: place.level, name: place.name, node: place.node },
     current: current ? { ...current, name: sessions.find((s) => s.id === current.sessionId)?.name ?? current.goal } : null,
-    pending: pendingAt(root, place.scope).filter((it) => stageOfItem(it) === 'backlog').map((it) => ({
+    pending: pendingInScope(listTasks(db), place.scope).filter((it) => stageOfItem(it) === 'backlog').map((it) => ({
       ...it,
       place: placeName(it),
       isOpen: running.has(it.origin.sessionId),
-      terminal: running.has(it.origin.sessionId) ? records.find((r) => r.sessionId === it.origin.sessionId)?.terminal ?? null : null,
+      terminal: running.has(it.origin.sessionId) ? byId.get(it.origin.sessionId)?.terminal ?? null : null,
     })),
-    sessions: sessions.map((s) => {
-      const r = byId.get(s.id)
-      return { ...s, terminal: r?.terminal ?? null, done: r ? r.tasks.filter((t) => t.status === 'done').length : 0, total: r ? r.tasks.length : 0 }
-    }),
+    sessions: sessions.map((s) => ({ ...s, terminal: byId.get(s.id)?.terminal ?? null, done: counts.get(s.id)?.done ?? 0, total: counts.get(s.id)?.total ?? 0 })),
   }
 }
 
-// What every place's agents are read from: the boards, the running sessions, and the session names
-// of each folder already read. Several places share one, so asking for many costs little more.
+// What every place's agents are read from: the sessions, the running ones, the tasks, and the boards and
+// session names already read. Several places share one, so asking for many costs little more.
 function agentsWorld(root) {
-  return { boards: listBoards(root), running: [...runningSessions().values()], items: listPending(root).filter((it) => it?.id && it.origin?.cwd), names: new Map() }
+  const db = openStore(root)
+  return { db, sessions: listSessions(db), running: [...runningSessions().values()], items: listTasks(db), boards: new Map(), names: new Map() }
+}
+
+function boardIn(world, sessionId) {
+  if (!world.boards.has(sessionId)) world.boards.set(sessionId, loadBoard(world.db, sessionId))
+  return world.boards.get(sessionId)
 }
 
 // How long a done task stays on the anchor's board.
@@ -318,7 +394,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
   const node = all || place.level === 'workspace' ? place.node : normPath(homeOf(cwd))
   const roots = all || place.level === 'workspace' ? place.scope : [node]
   const inside = (dir) => all || roots.some((r) => isUnder(homeOf(dir), r))
-  const byId = new Map(world.boards.map((r) => [r.sessionId, r]))
+  const byId = new Map(world.sessions.map((r) => [r.sessionId, r]))
   const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && inside(s.cwd))
   const names = new Map()
   for (const dir of new Set(open.map((s) => s.cwd))) {
@@ -354,8 +430,8 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       session: it.session ? { id: it.session.id, cwd: it.session.cwd, open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
     })),
     agents: open.map((s) => {
-      const stored = byId.get(s.sessionId)
-      const b = normalizeBoard(stored)
+      const stored = boardIn(world, s.sessionId)
+      const b = stored ?? { groups: [], tasks: [] }
       // A request with no plan yet is not the last group's work: show what the agent does instead.
       const fresh = isFreshTurn(stored?.turn)
       const group = fresh ? null : b.groups[b.groups.length - 1] ?? null
@@ -384,7 +460,6 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
 // ---------- tasks and GitHub ----------
 
 const REFRESH_EVERY = 60 * 1000
-const OPEN_STAGES = ['todo', 'progress', 'review']
 
 // gh, or the command AGENT_BOARD_GH names as a JSON list (tests use a fake). null when it can't run.
 function gh(args, cwd) {
@@ -413,31 +488,32 @@ export function checkTask(item) {
   return out
 }
 
-// Bring every open task of a repository up to date with GitHub and git, each under its lock.
+// Bring every open task of a repository up to date with GitHub and git: asked outside the write lock,
+// written in a transaction of its own that reads the task again.
 export function refreshTasks(root, now = Date.now()) {
-  for (const stored of listPending(root)) {
-    if (!stored?.id || !OPEN_STAGES.includes(stageOfItem(stored)) || !stored.repo) continue
+  const db = openStore(root)
+  for (const stored of listTasks(db)) {
+    if (!OPEN_STAGES.includes(stageOfItem(stored)) || !stored.repo) continue
     const found = checkTask(stored)
     if (!Object.keys(found).length) continue
-    const file = pendingFile(root, stored.id)
-    withLock(file, () => {
-      const item = readJson(file)
+    writing(db, () => {
+      const item = loadTask(db, stored.id)
       if (!item || !OPEN_STAGES.includes(stageOfItem(item))) return
       if (found.pr && JSON.stringify(found.pr) !== JSON.stringify(item.pr)) item.pr = found.pr
       if (found.issue && !item.issue) item.issue = found.issue
       if (found.stage) setStage(item, found.stage, now)
-      writeJson(file, item)
+      saveTask(db, item, 'refresh')
     })
   }
 }
 
 // Start a refresh in the background when the last one is a minute old, so `board agents` answers at once.
-function refreshSoon(root) {
+function refreshSoon(root, items) {
   if (process.env.AGENT_BOARD_NO_REFRESH) return
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
   if (now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
-  if (!listPending(root).some((it) => OPEN_STAGES.includes(stageOfItem(it)) && it.repo)) return
+  if (!items.some((it) => OPEN_STAGES.includes(stageOfItem(it)) && it.repo)) return
   writeJson(stamp, { at: now })
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }
@@ -488,7 +564,9 @@ async function main() {
   const { positional, flags } = parseArgs(rest)
   const root = rootDir()
   if (!command || command === 'help' || flags.help) {
-    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 26).map((l) => l.slice(3)).join('\n') + '\n')
+    // The comment at the top of this file, after its first line.
+    const lines = fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1)
+    process.stdout.write(lines.slice(1, lines.findIndex((l) => !l.startsWith('//'))).map((l) => l.slice(3)).join('\n') + '\n')
     return
   }
   if (command === 'hook') {
@@ -515,12 +593,12 @@ async function main() {
   }
   if (command === 'agents') {
     // Several --cwd: one answer per place, keyed by the folder as given, read in one run.
-    refreshSoon(root)
+    const world = agentsWorld(root)
+    refreshSoon(root, world.items)
     const cwds = [flags.cwd].flat().filter((c) => typeof c === 'string')
     if (cwds.length > 1) {
-      const world = agentsWorld(root)
       process.stdout.write(JSON.stringify({ now: Date.now(), places: Object.fromEntries(cwds.map((c) => [c, agentsHere(root, c, world)])) }))
-    } else process.stdout.write(JSON.stringify(agentsHere(root, cwds[0] ?? process.cwd())))
+    } else process.stdout.write(JSON.stringify(agentsHere(root, cwds[0] ?? process.cwd(), world)))
     return
   }
   if (command === 'refresh-tasks') {
@@ -529,7 +607,8 @@ async function main() {
   }
   if (command === 'session-delete') {
     deleteSession(typeof flags.cwd === 'string' ? flags.cwd : process.cwd(), positional[0])
-    removeFile(boardFile(root, positional[0]))
+    const db = openStore(root)
+    writing(db, () => deleteBoard(db, positional[0]))
     process.stdout.write('deleted ' + positional[0] + '\n')
     return
   }
@@ -537,7 +616,7 @@ async function main() {
   if (!ops) fail('board: unknown command "' + command + '". Run board help.')
   const sessionId = typeof flags.session === 'string' ? flags.session : process.env.CLAUDE_CODE_SESSION_ID
   if (!sessionId) fail('board: no session. Run it from a Claude Code session, or pass --session <id>.')
-  const stored = readJson(boardFile(root, sessionId))
+  const stored = loadSession(openStore(root), sessionId)
   const cwd = stored?.cwd || (typeof flags.cwd === 'string' ? flags.cwd : process.cwd())
   const result = runOps(root, sessionId, cwd, ops)
   if (result.error) fail('Nothing changed. ' + result.error + '.')

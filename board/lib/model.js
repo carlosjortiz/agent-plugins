@@ -5,83 +5,54 @@ export const STATUSES = ['pending', 'in_progress', 'done', 'blocked', 'failed']
 export const PHASES = ['planning', 'researching', 'coding', 'testing', 'reviewing', 'documenting', 'waiting']
 export const DAY = 24 * 60 * 60 * 1000
 
-// ---------- the board: groups of tasks with stable ids, changed by small operations ----------
-//   Board = { goal, nextGroup, groups: Group[], tasks: Task[] }
-//   Group = { id: 'TA', goal, createdAt, nextTask }   one per request ('TA', 'TB' ... 'TZ', 'TAA'); the last one is the current group
-//   Task  = { id: 'TA1', group: 'TA', title, status, phase?, detail?, note?, startedAt?, endedAt?, ops: Op[], git? }
-//   A task's id is its group's id and its number in the group. Ids are never reused, so 'TB2'
-//   names the same task for the whole session.
+// ---------- the board: a session's requests, each a group of steps, changed by small operations ----------
+//   Board = { goal, groups: Group[], tasks: Step[] }   (named as the Tasks panel reads them: a group is a
+//           request, a task is a step)
+//   Group = { id: '1286', goal, createdAt, taskId? }   one per request; the last one is the current group.
+//           taskId: the task (P7K2) the request works for.
+//   Step  = { id: '1287', group: '1286', title, status, phase?, detail?, note?, startedAt?, endedAt?, ops: Op[], git? }
+//   Ids are digit strings from one sequence that every request and step of every session shares
+//   (ctx.nextId), so a number names one thing for good. Text shows them as #1287.
+//   legacyId: the id a group or step had in the JSON store (TA, TA1), when it came from there.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
 export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
-const GROUP_ID = /^T[A-Z]+$/
 
-// The n-th group's id: 1 -> 'TA', 26 -> 'TZ', 27 -> 'TAA'.
-export function groupId(n) {
-  let letters = ''
-  for (; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters
-  return 'T' + letters
+// '#12', '12' or 12 -> 12; anything else -> null.
+function numberOf(value) {
+  const m = /^#?(\d+)$/.exec(String(value ?? '').trim())
+  return m ? Number(m[1]) : null
 }
 
-// 'TA' -> 1, 'TAA' -> 27: the inverse of groupId.
-function groupNumber(id) {
-  return [...id.slice(1)].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0)
+// A step or group as the command line names it ('12', '#12', 12) -> its id ('12'), or null.
+export function idOf(value) {
+  const n = numberOf(value)
+  return n === null ? null : String(n)
 }
 
-// A group's next task id, counted in that group.
-function nextTaskId(group) {
-  return group.id + group.nextTask++
-}
-
-// Bring a stored board to the current shape. Tasks without ids get them. A board saved before
-// groups gets one group with its goal and all its tasks. A board saved with numbered ids
-// (G1, T7) gets letter ids: its groups in order, each one's tasks numbered from 1.
-export function normalizeBoard(stored) {
-  const tasks = (stored?.tasks ?? []).map((t) => ({ ops: [], ...t }))
-  let groups = Array.isArray(stored?.groups) ? stored.groups.map((g) => ({ ...g })) : []
-  if (!groups.length && (tasks.length || stored?.goal)) {
-    groups = [{ id: groupId(1), goal: stored?.goal ?? '', createdAt: Math.min(...tasks.map((t) => t.startedAt ?? Infinity), stored?.updatedAt ?? Infinity, Date.now()) }]
-  }
-  const last = groups[groups.length - 1]
-  for (const t of tasks) if (!t.group || !groups.some((g) => g.id === t.group)) t.group = last?.id
-  if (groups.some((g) => !GROUP_ID.test(g.id))) {
-    const renamed = new Map(groups.map((g, i) => [g.id, groupId(i + 1)]))
-    for (const g of groups) {
-      g.id = renamed.get(g.id)
-      delete g.nextTask
-    }
-    for (const t of tasks) {
-      t.group = renamed.get(t.group)
-      delete t.id
-    }
-  }
-  for (const g of groups) {
-    const own = new RegExp('^' + g.id + '(\\d+)$')
-    const mine = tasks.filter((t) => t.group === g.id)
-    g.nextTask = Math.max(g.nextTask ?? 1, ...mine.map((t) => Number(own.exec(t.id ?? '')?.[1] ?? 0) + 1))
-    for (const t of mine) if (!own.test(t.id ?? '')) t.id = nextTaskId(g)
-  }
-  const nextGroup = Math.max(stored?.nextGroup ?? 1, ...groups.map((g) => groupNumber(g.id) + 1))
-  return { goal: last?.goal ?? '', nextGroup, groups, tasks }
+// Why `value` names no step or group of `list`. An id from the JSON store (TA1) says what it is now.
+function notAnId(value, list) {
+  if (value === undefined || value === null || String(value).trim() === '') return 'needs an id, like 12 (a shell reads #12 as a comment: write 12 or "#12")'
+  const old = list.find((x) => x.legacyId && x.legacyId.toUpperCase() === String(value).trim().toUpperCase())
+  return value + ' is not an id: ids are numbers now, like 12' + (old ? '; ' + value + ' is #' + old.id : ' (board list shows them)')
 }
 
 export function currentGroup(board) {
   return board.groups[board.groups.length - 1] ?? null
 }
 
-// The current group in full; each earlier group in one line with its count of done tasks.
-export function formatBoard(board) {
-  const b = board.groups ? board : normalizeBoard(board)
-  const taskLine = (t) => t.id + ' ' + MARK[t.status] + ' ' + t.title + (t.status === 'in_progress' && t.phase ? ' [' + t.phase + ']' : '')
+// The current group in full; each earlier group in one line with its count of done steps.
+export function formatBoard(b) {
+  const taskLine = (t) => '#' + t.id + ' ' + MARK[t.status] + ' ' + t.title + (t.status === 'in_progress' && t.phase ? ' [' + t.phase + ']' : '')
   const current = currentGroup(b)
   const out = []
   for (const g of b.groups.slice(0, -1)) {
     const mine = b.tasks.filter((t) => t.group === g.id)
-    out.push(g.id + ' ' + (g.goal || '(no goal)') + ' — ' + mine.filter((t) => t.status === 'done').length + '/' + mine.length + ' done')
+    out.push('#' + g.id + ' ' + (g.goal || '(no goal)') + ' — ' + mine.filter((t) => t.status === 'done').length + '/' + mine.length + ' done')
   }
   if (current) {
-    out.push((b.groups.length > 1 ? current.id + ' ' : '') + 'Goal: ' + (current.goal || '(none)'))
+    out.push('#' + current.id + ' Goal: ' + (current.goal || '(none)'))
     const mine = b.tasks.filter((t) => t.group === current.id)
     out.push(...(mine.length ? mine.map(taskLine) : ['(no tasks)']))
   } else out.push('(no tasks)')
@@ -103,6 +74,8 @@ export function formatBoard(board) {
 //   branch of the repository's main checkout when that is a linked worktree, and the commit it started from.
 
 export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
+// The stages of a task a session holds.
+export const OPEN_STAGES = ['todo', 'progress', 'review']
 export const stageOfItem = (item) => (TASK_STAGES.includes(item?.stage) ? item.stage : 'backlog')
 
 // The issue number a branch names, as issue-start makes them: feat/123-short-name.
@@ -149,28 +122,9 @@ export function formatTasks(items) {
     + (it.pause ? ' (paused: ' + it.pause.reason + ')' : '')).join('\n')
 }
 
-// '#12', '12' -> 12; anything else -> null.
-function issueNumber(value) {
-  const m = /^#?(\d+)$/.exec(String(value ?? '').trim())
-  return m ? Number(m[1]) : null
-}
-
 // The items that belong inside `scope`, newest first.
 export function pendingInScope(items, scope) {
   return items.filter((it) => scope.some((root) => isUnder(it.origin?.home ?? it.origin?.cwd, root))).sort((a, b) => b.createdAt - a.createdAt)
-}
-
-// A new group at the end of the board: the current one from now on.
-function openGroup(b, goal, now) {
-  const group = { id: groupId(b.nextGroup), goal, createdAt: now, nextTask: 1 }
-  b.groups.push(group)
-  b.nextGroup += 1
-  return group
-}
-
-// The current group, made (TA, no goal yet) when the board has none.
-function ensureGroup(b, now) {
-  return currentGroup(b) ?? openGroup(b, b.goal ?? '', now)
 }
 
 function setFields(task, op, now, moves) {
@@ -204,18 +158,25 @@ function setFields(task, op, now, moves) {
 }
 
 // Apply a list of operations. All or nothing: one bad operation changes nothing.
-// ctx: { pending: the items in scope, origin: this session ({ sessionId, cwd, name }), makeId: () => a new pending id }
+// ctx: { pending: the items in scope, mine: the items this session took (any scope), origin: this session
+//        ({ sessionId, cwd, name }), makeId: () => a new pending id, nextId: () => a new step or group id }
 // Returns { error } or { board, lines, started, finished, changed, items, linked }: `items` are the
 // task items to write (new or changed), `linked` the ids of those a session just took.
 export function applyOps(board, ops, now, ctx = {}) {
   if (!Array.isArray(ops) || !ops.length) return { error: 'ops must be a non-empty list' }
-  const b = normalizeBoard(JSON.parse(JSON.stringify(board ?? {})))
+  const b = JSON.parse(JSON.stringify({ groups: [], tasks: [], ...board }))
   const put = new Map()
   const linked = []
   const moves = { started: [], finished: [] }
   const lines = []
   let changed = false
-  const find = (id) => b.tasks.find((t) => t.id === String(id ?? '').toUpperCase())
+  // The step or group `value` names: { found } or { why } it names none.
+  const named = (list, value, what) => {
+    const id = idOf(value)
+    if (id === null) return { why: notAnId(value, list) }
+    const found = list.find((x) => x.id === id)
+    return found ? { found } : { why: 'no ' + what + ' #' + id }
+  }
   // The item as this run left it: a copy, so the caller's list stays as stored.
   const findPending = (id) => {
     const key = String(id ?? '').toUpperCase()
@@ -224,6 +185,17 @@ export function applyOps(board, ops, now, ctx = {}) {
   }
   const items = () => [...(ctx.pending ?? []).filter((x) => !put.has(x.id)), ...put.values()]
   const session = () => ({ id: ctx.origin?.sessionId, cwd: ctx.origin?.cwd, at: now })
+  // The open task this session took last: a new group works for it too.
+  const openTask = () => [...(ctx.mine ?? []).filter((x) => !put.has(x.id)), ...put.values()]
+    .filter((it) => it.session?.id === ctx.origin?.sessionId && OPEN_STAGES.includes(stageOfItem(it)))
+    .sort((x, y) => (x.session.at ?? 0) - (y.session.at ?? 0)).pop()?.id
+  // A new group at the end of the board: the current one from now on.
+  const openGroup = (goal, taskId = openTask()) => {
+    const group = { id: ctx.nextId(), goal, createdAt: now, ...(taskId ? { taskId } : {}) }
+    b.groups.push(group)
+    return group
+  }
+  const emptyGroup = (g) => g && !b.tasks.some((t) => t.group === g.id)
   for (const [i, op] of ops.entries()) {
     const fail = (why) => ({ error: 'op ' + (i + 1) + ' (' + op?.op + '): ' + why })
     if (!op || !OPS.includes(op.op)) return fail('op must be one of ' + OPS.join(', '))
@@ -231,53 +203,52 @@ export function applyOps(board, ops, now, ctx = {}) {
       if (typeof op.title !== 'string' || !op.title.trim()) return fail('add needs a title')
       const same = b.tasks.find((t) => t.title === op.title.trim() && t.status !== 'done')
       if (same) {
-        lines.push(same.id + ' already exists')
+        lines.push('#' + same.id + ' already exists')
         continue
       }
-      const group = op.group ? b.groups.find((g) => g.id === String(op.group).toUpperCase()) : ensureGroup(b, now)
-      if (!group) return fail('no group ' + op.group)
-      const task = { id: nextTaskId(group), group: group.id, title: op.title.trim(), status: 'pending', ops: [] }
+      const group = op.group === undefined ? { found: currentGroup(b) ?? openGroup('') } : named(b.groups, op.group, 'group')
+      if (group.why) return fail(group.why)
+      const before = op.before === undefined ? { found: null } : named(b.tasks, op.before, 'step')
+      if (before.why) return fail(before.why)
+      const task = { id: ctx.nextId(), group: group.found.id, title: op.title.trim(), status: 'pending', ops: [] }
       const why = setFields(task, { ...op, title: undefined }, now, moves)
       if (why) return fail(why)
-      const at = op.before ? b.tasks.indexOf(find(op.before)) : -1
-      if (op.before && at < 0) return fail('no task ' + op.before)
-      b.tasks.splice(at < 0 ? b.tasks.length : at, 0, task)
-      lines.push('added ' + task.id)
+      b.tasks.splice(before.found ? b.tasks.indexOf(before.found) : b.tasks.length, 0, task)
+      lines.push('added #' + task.id)
       changed = true
     } else if (op.op === 'update') {
-      const task = find(op.id)
-      if (!task) return fail('no task ' + op.id)
+      const { found: task, why: missing } = named(b.tasks, op.id, 'step')
+      if (missing) return fail(missing)
       const why = setFields(task, op, now, moves)
       if (why) return fail(why)
-      lines.push('updated ' + task.id)
+      lines.push('updated #' + task.id)
       changed = true
     } else if (op.op === 'remove') {
-      const task = find(op.id)
-      if (!task) return fail('no task ' + op.id)
+      const { found: task, why } = named(b.tasks, op.id, 'step')
+      if (why) return fail(why)
       b.tasks.splice(b.tasks.indexOf(task), 1)
-      lines.push('removed ' + task.id)
+      lines.push('removed #' + task.id)
       changed = true
     } else if (op.op === 'goal') {
-      // A new goal opens a new group, unless the current group has no task yet or `same` asks to rename it.
+      // A new goal opens a new group, unless the current group has no step yet or `same` asks to rename it.
       if (typeof op.goal !== 'string') return fail('goal needs a goal')
       const current = currentGroup(b)
-      const hasTasks = current && b.tasks.some((t) => t.group === current.id)
-      if (current && (op.same || !hasTasks)) {
+      if (current && (op.same || emptyGroup(current))) {
         current.goal = op.goal.trim()
-        lines.push('goal set on ' + current.id)
+        lines.push('goal set on #' + current.id)
       } else {
-        lines.push('new group ' + openGroup(b, op.goal.trim(), now).id)
+        lines.push('new group #' + openGroup(op.goal.trim()).id)
       }
-      b.goal = currentGroup(b).goal
       changed = true
     } else if (op.op === 'list') {
       lines.push(op.scope === 'pending' ? formatPending(items()) : op.scope === 'tasks' ? formatTasks(items()) : formatBoard(b))
     } else if (op.op === 'defer') {
-      // Put work off: a task of this board (it leaves the board), or a new item from a title.
-      const task = op.id ? find(op.id) : null
-      if (op.id && !task) return fail('no task ' + op.id)
+      // Put work off: a step of this board (it leaves the board), or a new item from a title.
+      const step = op.id === undefined ? { found: null } : named(b.tasks, op.id, 'step')
+      if (step.why) return fail(step.why)
+      const task = step.found
       const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : task?.title
-      if (!title) return fail('defer needs a title or the id of a task')
+      if (!title) return fail('defer needs a title or the id of a step')
       const detail = typeof op.detail === 'string' && op.detail.trim() ? op.detail.trim() : task?.detail
       if (task) {
         b.tasks.splice(b.tasks.indexOf(task), 1)
@@ -291,21 +262,25 @@ export function applyOps(board, ops, now, ctx = {}) {
       const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: 'backlog', stageAt: now }
       if (detail) item.detail = detail
       put.set(item.id, item)
-      lines.push('deferred ' + (task ? task.id + ' ' : '') + 'as ' + item.id)
+      lines.push('deferred ' + (task ? '#' + task.id + ' ' : '') + 'as ' + item.id)
     } else if (op.op === 'take') {
-      // The item stays: it moves to todo and remembers the session that took it.
+      // The item stays: it moves to todo and remembers the session that took it. Its step goes in a
+      // group that works for it: the current one while it has no step, else a new one.
       const item = findPending(op.id)
       if (!item) return fail('no pending item ' + op.id + '; list with scope pending')
       if (!['backlog', 'todo'].includes(stageOfItem(item))) return fail(item.id + ' is in ' + stageOfItem(item) + ', not waiting for an agent')
-      const group = ensureGroup(b, now)
-      const task = { id: nextTaskId(group), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
+      const current = currentGroup(b)
+      const group = emptyGroup(current) ? current : openGroup(item.title, item.id)
+      group.taskId = item.id
+      if (!group.goal) group.goal = item.title
+      const task = { id: ctx.nextId(), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
       if (item.detail) task.detail = item.detail
       b.tasks.push(task)
       setStage(item, 'todo', now)
       item.session = session()
       put.set(item.id, item)
       linked.push(item.id)
-      lines.push('took ' + item.id + ' as ' + task.id)
+      lines.push('took ' + item.id + ' as #' + task.id)
       changed = true
     } else if (op.op === 'resolve') {
       const item = findPending(op.id)
@@ -315,12 +290,18 @@ export function applyOps(board, ops, now, ctx = {}) {
       lines.push('resolved ' + item.id)
     } else if (op.op === 'task') {
       // This session's work as a task of its own, already in progress: the current goal unless titled.
-      const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : currentGroup(b)?.goal
+      // The current group works for it from now on.
+      const current = currentGroup(b)
+      const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : current?.goal
       if (!title) return fail('task needs a title, or a goal on this board')
       const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: 'progress', stageAt: now, session: session() }
       put.set(item.id, item)
       linked.push(item.id)
+      const group = current ?? openGroup(title, item.id)
+      group.taskId = item.id
+      if (!group.goal) group.goal = title
       lines.push('task ' + item.id + ' in progress')
+      changed = true
     } else {
       const item = findPending(op.id)
       if (!item) return fail('no task ' + op.id + '; list with board tasks')
@@ -341,7 +322,7 @@ export function applyOps(board, ops, now, ctx = {}) {
         if (op.issue === undefined && op.pr === undefined) return fail('link needs an issue or a pr')
         for (const key of ['issue', 'pr']) {
           if (op[key] === undefined) continue
-          const number = issueNumber(op[key])
+          const number = numberOf(op[key])
           if (!number) return fail(key + ' must be a number')
           if (item[key]?.number !== number) item[key] = { number }
         }
@@ -350,6 +331,7 @@ export function applyOps(board, ops, now, ctx = {}) {
       put.set(item.id, item)
     }
   }
+  b.goal = currentGroup(b)?.goal ?? ''
   return { board: b, lines, started: moves.started, finished: moves.finished, changed, items: [...put.values()], linked }
 }
 
@@ -368,9 +350,8 @@ export function isFreshTurn(turn) {
 
 export function stageOf(board, turn = null) {
   if (isFreshTurn(turn)) return 'progress'
-  const b = board.groups ? board : normalizeBoard(board)
-  const group = currentGroup(b)
-  const tasks = b.tasks.filter((t) => t.group === group?.id)
+  const group = currentGroup(board)
+  const tasks = board.tasks.filter((t) => t.group === group?.id)
   if (!tasks.length) return !turn ? 'backlog' : turn.ended ? 'done' : 'progress'
   if (tasks.some((t) => t.status === 'in_progress' && t.phase === 'reviewing')) return 'review'
   if (tasks.every((t) => t.status === 'done' || t.status === 'failed')) return 'done'
