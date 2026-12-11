@@ -309,14 +309,17 @@ const SHOW_DONE = 7 * DAY
 
 // The open Claude sessions inside the place of `cwd` (a linked worktree counts where its repository is),
 // each with its board's current group and kanban column, for the anchor tab's board.
+// `cwd` "*" is every place at once, for the global board.
 export function agentsHere(root, cwd, world = agentsWorld(root)) {
-  const place = placeOf(cwd)
+  const all = cwd === '*'
+  const place = all ? { level: 'all', name: 'All', node: '*', scope: [] } : placeOf(cwd)
   // The anchor sees its own folder and what lies inside it, never its siblings; a workspace root keeps
   // all the workspace's roots.
-  const node = place.level === 'workspace' ? place.node : normPath(homeOf(cwd))
-  const roots = place.level === 'workspace' ? place.scope : [node]
+  const node = all || place.level === 'workspace' ? place.node : normPath(homeOf(cwd))
+  const roots = all || place.level === 'workspace' ? place.scope : [node]
+  const inside = (dir) => all || roots.some((r) => isUnder(homeOf(dir), r))
   const byId = new Map(world.boards.map((r) => [r.sessionId, r]))
-  const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && roots.some((r) => isUnder(homeOf(s.cwd), r)))
+  const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && inside(s.cwd))
   const names = new Map()
   for (const dir of new Set(open.map((s) => s.cwd))) {
     if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
@@ -324,7 +327,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
   }
   const now = Date.now()
   const live = new Set(world.running.map((s) => s.sessionId))
-  const tasks = pendingInScope(world.items, roots).filter((it) => !(stageOfItem(it) === 'done' && now - (it.doneAt ?? 0) > SHOW_DONE))
+  const tasks = (all ? [...world.items].sort((a, b) => b.createdAt - a.createdAt) : pendingInScope(world.items, roots)).filter((it) => !(stageOfItem(it) === 'done' && now - (it.doneAt ?? 0) > SHOW_DONE))
   // The open task each session works on: the one it moved last.
   const taskOf = new Map()
   for (const it of [...tasks].sort((a, b) => (a.stageAt ?? 0) - (b.stageAt ?? 0))) if (it.session && OPEN_STAGES.includes(stageOfItem(it))) taskOf.set(it.session.id, it.id)
@@ -338,6 +341,8 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       detail: it.detail ?? null,
       // Where it was put off: the session's name and folder, and when.
       from: { name: it.origin.name ?? null, cwd: it.origin.cwd, at: it.createdAt ?? null },
+      // The folder it belongs to: where its session works while it is open, else where it was put off.
+      cwd: (OPEN_STAGES.includes(stageOfItem(it)) && it.session?.cwd) || it.origin.home || it.origin.cwd,
       stage: stageOfItem(it),
       stageAt: it.stageAt ?? it.createdAt,
       doneAt: it.doneAt ?? null,

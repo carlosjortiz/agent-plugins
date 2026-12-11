@@ -489,6 +489,22 @@ test('agents lists the place\'s tasks, and which open session works on each', ()
   assert.deepEqual([agents.worker.work, agents.loose.work], [taken, null])
 })
 
+test('agents with the place * lists every place\'s tasks and open sessions', () => {
+  const w = world()
+  const other = path.join(w.base, 'elsewhere')
+  fs.mkdirSync(other, { recursive: true })
+  const here = deferNew(w, 'Here')
+  const there = /as (P\w{4})/.exec(board(w, ['defer', '--title', 'There', '--cwd', other], { session: 'far' }).out)[1]
+  running(w, 1, 'near', w.project)
+  running(w, 2, 'far', other)
+  const v = JSON.parse(board(w, ['agents', '--cwd', '*']).out)
+  assert.deepEqual(v.tasks.map((x) => x.id).sort(), [here, there].sort())
+  assert.equal(path.resolve(v.tasks.find((x) => x.id === there).cwd), path.resolve(other))
+  assert.deepEqual(v.agents.map((a) => a.sessionId).sort(), ['far', 'near'])
+  const mine = JSON.parse(board(w, ['agents', '--cwd', w.project]).out)
+  assert.deepEqual(mine.tasks.map((x) => x.id), [here], 'one place still sees only its own')
+})
+
 test('agents keeps to the asked folder when its siblings share a parent in the workspace', () => {
   const w = world()
   const root = path.join(w.base, 'ws')
