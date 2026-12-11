@@ -1,6 +1,6 @@
 // Run with: node --test   (from the board folder)
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -367,6 +367,77 @@ test('a new goal opens a new group once the current one has tasks, and --same re
   assert.deepEqual(record.tasks.map((t) => t.id + ' ' + t.group), ['2 1', '4 3', '5 1'])
   assert.equal(record.goal, 'Second request, better')
   assert.match(board(w, ['add', 'x', '--group', '99']).out, /no group #99/)
+})
+
+// A JSON store as the CLI left it before the database: boards in every shape it saved, and tasks.
+function jsonStore(w) {
+  const now = Date.now()
+  const put = (folder, name, value) => {
+    fs.mkdirSync(path.join(w.store, folder), { recursive: true })
+    fs.writeFileSync(path.join(w.store, folder, name + '.json'), typeof value === 'string' ? value : JSON.stringify(value))
+  }
+  const steps = (...list) => list.map(([id, group, status, extra]) => ({ id, group, title: 'Step ' + id, status, ...extra }))
+  // Numbered groups and steps (G1, T7), from before letter ids.
+  put('boards', 'older', { sessionId: 'older', cwd: w.project, goal: 'Second', nextId: 5, nextGroup: 3, updatedAt: now - 3000,
+    groups: [{ id: 'G1', goal: 'First', createdAt: 1 }, { id: 'G2', goal: 'Second', createdAt: 2 }],
+    tasks: steps(['T1', 'G1', 'done'], ['T3', 'G2', 'in_progress'], ['T4', 'G2', 'pending']) })
+  // No groups at all: one goal and its steps.
+  put('boards', 'old', { sessionId: 'old', cwd: w.project, goal: 'Old goal', updatedAt: now - 1000,
+    tasks: [{ id: 'T1', title: 'A', status: 'done' }, { id: 'T2', title: 'B', status: 'pending' }] })
+  // Letter ids, a step added to an earlier group, and one that came from a task.
+  put('boards', 's1', { sessionId: 's1', cwd: w.project, terminal: 't1', agent: 'claude-code', updatedAt: now, turn: { at: now, calls: 0, planned: true },
+    groups: [{ id: 'TA', goal: 'First', createdAt: now - 500, nextTask: 3 }, { id: 'TB', goal: 'Second', createdAt: now - 100, nextTask: 2 }],
+    tasks: steps(['TA1', 'TA', 'done', { ops: [{ label: 'editing x.js', at: now - 400 }] }], ['TB1', 'TB', 'in_progress', { phase: 'coding', note: 'from pending P0001', startedAt: now - 50 }], ['TA2', 'TA', 'pending']) })
+  const origin = { sessionId: 'old', cwd: w.project, home: w.project, name: 'Old' }
+  put('pending', 'P0001', { id: 'P0001', title: 'Taken task', createdAt: now - 2000, origin, stage: 'progress', stageAt: now - 60, session: { id: 's1', cwd: w.project, at: now - 70 }, issue: { number: 4 } })
+  put('pending', 'P0002', { id: 'P0002', title: 'Put off', createdAt: now - 1500, origin })
+  put('pending', 'broken', 'not json')
+  return now
+}
+
+test('the first command imports the JSON store once, in time order, and keeps it as a backup', () => {
+  const w = world()
+  const now = jsonStore(w)
+  // Groups get ids by when they were made, each followed by its steps: older G1 #1 (T1 #2), G2 #3 (T3 #4,
+  // T4 #5); old's one group #6 (#7, #8); s1 TA #9 (TA1 #10, TA2 #11), TB #12 (TB1 #13).
+  assert.match(board(w, ['list']).out, /#9 First — 1\/2 done\n#12 Goal: Second\n#13 ◉ Step TB1 \[coding\]/)
+  const s1 = boardOf(w, 's1')
+  assert.deepEqual(s1.tasks.map((t) => [t.id, t.group, t.legacyId, t.status]), [['10', '9', 'TA1', 'done'], ['13', '12', 'TB1', 'in_progress'], ['11', '9', 'TA2', 'pending']])
+  assert.deepEqual(s1.tasks[0].ops, [{ label: 'editing x.js', at: now - 400 }])
+  assert.deepEqual([s1.groups[1].taskId, s1.groups[0].taskId, s1.terminal, s1.turn.planned], ['P0001', undefined, 't1', true])
+  const old = boardOf(w, 'old')
+  assert.deepEqual(old.groups.map((g) => [g.id, g.goal, g.legacyId]), [['6', 'Old goal', 'TA']])
+  assert.deepEqual(old.tasks.map((t) => [t.id, t.title, t.status]), [['7', 'A', 'done'], ['8', 'B', 'pending']])
+  assert.deepEqual(boardOf(w, 'older').tasks.map((t) => t.id + ' ' + t.legacyId), ['2 T1', '4 T3', '5 T4'])
+  const [taken, putOff] = [itemOf(w, 'P0001'), itemOf(w, 'P0002')]
+  assert.deepEqual([taken.stage, taken.session.id, taken.issue, putOff.stage], ['progress', 's1', { number: 4 }, 'backlog'])
+  assert.deepEqual(taskHistory(openStore(w.store), 'P0001'), [{ at: now - 60, from: null, to: 'progress', by: 'migrate' }])
+  assert.deepEqual(fs.readdirSync(w.store).filter((n) => /^(boards|pending)/.test(n)).sort(), ['boards.migrated', 'pending.migrated'])
+  // An old id says what it is now.
+  assert.match(board(w, ['done', 'TA1']).out, /TA1 is not an id: ids are numbers now, like 12; TA1 is #10\./)
+  // New ids go on from the imported ones, and JSON written after the import stays out.
+  fs.mkdirSync(path.join(w.store, 'boards'))
+  fs.writeFileSync(path.join(w.store, 'boards', 'late.json'), JSON.stringify({ sessionId: 'late', goal: 'Too late', tasks: [] }))
+  assert.match(board(w, ['add', 'New step']).out, /added #14\n/)
+  assert.equal(loadSession(openStore(w.store), 'late'), null)
+})
+
+test('commands that start at once on a JSON store import it once, even when its folders stay', async () => {
+  const w = world()
+  jsonStore(w)
+  // An open file keeps Windows from renaming boards/, so every process finds the JSON still there.
+  const held = fs.openSync(path.join(w.store, 'boards', 's1.json'), 'r')
+  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, AGENT_BOARD_NO_REFRESH: '1' }
+  const run = () => new Promise((resolve) => spawn(process.execPath, [CLI, 'view', '--cwd', w.project], { env, stdio: 'ignore' }).on('exit', resolve))
+  try {
+    assert.deepEqual(await Promise.all([run(), run(), run(), run()]), [0, 0, 0, 0])
+    assert.ok(fs.existsSync(path.join(w.store, 'boards')))
+    assert.match(board(w, ['add', 'After']).out, /added #14\n/)
+  } finally {
+    fs.closeSync(held)
+  }
+  assert.deepEqual(['older', 'old', 's1'].map((s) => boardOf(w, s).tasks.length), [3, 2, 4])
+  assert.equal(taskHistory(openStore(w.store), 'P0001').length, 1)
 })
 
 test('pending follows the place: a workspace root sees it all, a space or devspace sees itself and what is inside', async () => {

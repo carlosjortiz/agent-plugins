@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fromJson } from './migrate.js'
 import { stageOfItem } from './model.js'
 
 export function rootDir() {
@@ -92,27 +93,55 @@ INSERT INTO meta (key, value) VALUES ('next_id', 1);
 
 const connections = new Map()
 
-// The store's database, made on first use. One connection per root.
+// The store's database, made and filled from the JSON store on first use. One connection per root.
 export function openStore(root = rootDir()) {
   let db = connections.get(root)
   if (db) return db
   fs.mkdirSync(root, { recursive: true })
   db = new DatabaseSync(path.join(root, 'board.db'), { timeout: 5000 })
-  if (schemaOf(db) < SCHEMA) setUp(db)
+  if (schemaOf(db) < SCHEMA) setUp(db, root)
   connections.set(root, db)
   return db
 }
 
 const schemaOf = (db) => db.prepare('PRAGMA user_version').get().user_version
 
-// Make the tables, once: a second process that started at the same time waits for the first one's
-// transaction and then finds the work done.
-function setUp(db) {
+// Make the tables and import the JSON store, once: the schema version is the flag, set in the same
+// transaction, so a process that started at the same time waits for this one and then finds the work
+// done, and a crash midway leaves nothing behind. The JSON folders stay, renamed, as a backup.
+function setUp(db, root) {
+  const folders = ['boards', 'pending'].map((name) => path.join(root, name))
+  let imported = false
   writing(db, () => {
     if (schemaOf(db) >= SCHEMA) return
     db.exec(DDL)
+    if (folders.some((dir) => fs.existsSync(dir))) {
+      const items = listJson(folders[1]).map(([, item]) => item).filter((it) => typeof it.id === 'string' && it.origin?.cwd)
+      const boards = listJson(folders[0]).map(([name, board]) => ({ ...board, sessionId: board.sessionId || name }))
+      const migrated = fromJson(boards, items, () => nextId(db))
+      for (const item of migrated.items) saveTask(db, item, 'migrate')
+      for (const board of migrated.boards) saveBoard(db, null, board)
+      imported = true
+    }
     db.exec('PRAGMA user_version = ' + SCHEMA)
   })
+  if (!imported) return
+  for (const dir of folders) {
+    try {
+      fs.renameSync(dir, dir + '.migrated')
+    } catch {} // the import is done either way; the folder only stays under its old name
+  }
+}
+
+// [file name without .json, its JSON] for each readable .json file in `dir`.
+function listJson(dir) {
+  let names = []
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith('.json'))
+  } catch {
+    return []
+  }
+  return names.map((n) => [n.slice(0, -'.json'.length), readJson(path.join(dir, n))]).filter(([, value]) => value && typeof value === 'object')
 }
 
 // Run `fn` in a write transaction: all of it or, when it throws, none of it.
