@@ -411,3 +411,20 @@ test('reading the sessions twice leaves the titles cache as it was', () => {
   board(w, ['agents', '--cwd', w.project])
   assert.equal(fs.statSync(path.join(cache, name)).mtimeMs, first)
 })
+
+test('agents with several --cwd answers each place as agents with one would', () => {
+  const w = world()
+  const outside = path.join(w.base, 'elsewhere')
+  fs.mkdirSync(outside)
+  board(w, ['goal', 'Build it'], { session: 'busy', terminal: 't1' })
+  board(w, ['add', 'Test it', '--status', 'in_progress'], { session: 'busy', terminal: 't1' })
+  running(w, 1, 'busy', w.project)
+  running(w, 2, 'away', outside)
+  const one = (cwd) => { const { now, ...rest } = JSON.parse(board(w, ['agents', '--cwd', cwd]).out); return rest }
+  const many = JSON.parse(board(w, ['agents', '--cwd', w.project, '--cwd', outside]).out)
+  assert.deepEqual(Object.keys(many.places), [w.project, outside])
+  for (const cwd of [w.project, outside]) {
+    const { now, ...rest } = many.places[cwd]
+    assert.deepEqual(rest, one(cwd))
+  }
+})

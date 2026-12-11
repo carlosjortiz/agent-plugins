@@ -15,7 +15,7 @@
 //   board hook                      reads a Claude Code hook event on stdin
 //   board gate                      the same, as a sync hook: refuses work on a request the board doesn't have
 //   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
-//   board agents --cwd <dir>       prints the open sessions of the place and their kanban column as JSON
+//   board agents --cwd <dir>...    prints the open sessions of the place and their kanban column as JSON (several --cwd: { places })
 //   board session-delete <id> --cwd <dir>
 import fs from 'node:fs'
 import os from 'node:os'
@@ -46,7 +46,8 @@ function parseArgs(argv) {
       const next = argv[i + 1]
       if (next === undefined || next.startsWith('--')) flags[name] = true
       else {
-        flags[name] = next
+        // A flag given twice (agents --cwd a --cwd b) keeps every value.
+        flags[name] = name in flags ? [flags[name], next].flat() : next
         i++
       }
     } else positional.push(a)
@@ -262,16 +263,22 @@ export function view(root, cwd, terminal) {
   }
 }
 
+// What every place's agents are read from: the boards, the running sessions, and the session names
+// of each folder already read. Several places share one, so asking for many costs little more.
+function agentsWorld(root) {
+  return { boards: listBoards(root), running: [...runningSessions().values()], names: new Map() }
+}
+
 // The open Claude sessions inside the place of `cwd` (a linked worktree counts where its repository is),
 // each with its board's current group and kanban column, for the anchor tab's board.
-export function agentsHere(root, cwd) {
+export function agentsHere(root, cwd, world = agentsWorld(root)) {
   const place = placeOf(cwd)
-  const byId = new Map(listBoards(root).map((r) => [r.sessionId, r]))
-  const open = [...runningSessions().values()].filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && place.scope.some((r) => isUnder(homeOf(s.cwd), r)))
+  const byId = new Map(world.boards.map((r) => [r.sessionId, r]))
+  const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && place.scope.some((r) => isUnder(homeOf(s.cwd), r)))
   const names = new Map()
   for (const dir of new Set(open.map((s) => s.cwd))) {
-    const here = sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) })
-    for (const s of here) names.set(s.id, s.name)
+    if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
+    for (const s of world.names.get(dir)) names.set(s.id, s.name)
   }
   return {
     now: Date.now(),
@@ -368,7 +375,12 @@ async function main() {
     return
   }
   if (command === 'agents') {
-    process.stdout.write(JSON.stringify(agentsHere(root, typeof flags.cwd === 'string' ? flags.cwd : process.cwd())))
+    // Several --cwd: one answer per place, keyed by the folder as given, read in one run.
+    const cwds = [flags.cwd].flat().filter((c) => typeof c === 'string')
+    if (cwds.length > 1) {
+      const world = agentsWorld(root)
+      process.stdout.write(JSON.stringify({ now: Date.now(), places: Object.fromEntries(cwds.map((c) => [c, agentsHere(root, c, world)])) }))
+    } else process.stdout.write(JSON.stringify(agentsHere(root, cwds[0] ?? process.cwd())))
     return
   }
   if (command === 'session-delete') {
