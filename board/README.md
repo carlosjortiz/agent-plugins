@@ -22,7 +22,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board pending`, `board take P7K2`, `board resolve P7K2` | Lists the backlog in scope; takes one item for this session (it moves to todo and a step joins this board); marks one item done. |
 | `board tasks` | Lists every task in scope with its stage, issue, pull request and pause. |
 | `board task --from-session [--title t]` | Makes this session's work a task of its own, in progress: the current goal unless titled. |
-| `board pause P7K2 --reason "<why>"`, `board resume P7K2` | Pauses a task in progress because it waits on a third party: someone else's decision that may change it, or another task that must land first. The anchor shows the reason; resume clears it. Not for an agent waiting on you: that is the agent's "Needs you". |
+| `board pause P7K2 --reason "<why>"`, `board resume P7K2` | Pauses a task in progress, only when the person says so and why (it waits on someone else's decision, or on another task); the anchor shows the reason. resume clears it. An agent that stopped to wait for an answer is not a paused task. |
 | `board stage P7K2 <stage>`, `board link P7K2 [--issue 12] [--pr 57]` | Sets a task's stage by hand; links its issue or pull request. |
 | `board ops '<json>'` | Runs a list of operations in one call. One bad operation changes nothing. |
 | `board hook` | Reads a Claude Code hook event on stdin and records the live activity. |
