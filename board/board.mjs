@@ -10,6 +10,11 @@
 //   board remove TA2                 board list                      board pending
 //   board defer [TA3] [--title t] [--detail "<context for a later session>"]
 //   board take P7K2                 board resolve P7K2
+// A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done.
+//   board tasks                     every task here with its stage
+//   board task --from-session [--title t]      this session's work as a task in progress
+//   board pause P7K2 --reason "<why>"          board resume P7K2          (only a task in progress)
+//   board stage P7K2 <backlog|todo|progress|review|done>      board link P7K2 [--issue 12] [--pr 57]
 //   board ops '<json list of operations>'
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
@@ -23,10 +28,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normalizeBoard, normPath, pendingInScope, sessionName,
-  isFreshTurn, snapshotOf, stageOf, writtenFile,
+  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, stageOfItem,
 } from './lib/model.js'
 import { boardFile, cacheFile, listBoards, listPending, pendingFile, readJson, removeFile, rootDir, withLock, writeJson } from './lib/store.js'
-import { diffFiles, homeOf, repoOf, workingCopy } from './lib/git.js'
+import { branchInfo, diffFiles, homeOf, repoOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
 
@@ -104,6 +109,23 @@ function newPendingId(now, taken) {
   return id
 }
 
+// Write a task item under its own lock, so a refresh from GitHub and a command never interleave.
+function writeItem(root, item) {
+  const file = pendingFile(root, item.id)
+  withLock(file, () => writeJson(file, item))
+}
+
+// Where the session that takes a task works: its repository, branch and starting commit, its base when
+// in a linked worktree, and the issue its branch names (issue-start's feat/123-name) unless one is linked.
+function whereTaken(item) {
+  const at = branchInfo(item.session.cwd)
+  if (!at) return {}
+  const out = { repo: at.repo, branch: at.branch, base: at.base, baseSha: at.head }
+  const issue = issueFromBranch(at.branch)
+  if (issue && !item.issue) out.issue = { number: issue }
+  return out
+}
+
 // ---------- the board of one session ----------
 
 function freshRecord(sessionId, cwd) {
@@ -163,8 +185,14 @@ export function runOps(root, sessionId, cwd, ops) {
     if (result.changed && record.turn) record.turn.planned = true
     for (const task of result.started) snapshotTask(task, record.cwd)
     for (const task of result.finished) if (task.git) task.git.stats = statsOf(task)
-    for (const item of result.pendingAdd) writeJson(pendingFile(root, item.id), item)
-    for (const id of result.pendingRemove) removeFile(pendingFile(root, id))
+    const items = new Map(result.items.map((it) => [it.id, it]))
+    for (const id of result.linked) Object.assign(items.get(id), whereTaken(items.get(id)))
+    // A step started: the tasks this session took are under way.
+    if (result.started.length) {
+      const all = [...pending.filter((it) => !items.has(it.id)), ...items.values()]
+      for (const it of advanceTaken(all, sessionId, now)) items.set(it.id, it)
+    }
+    for (const item of items.values()) writeItem(root, item)
     return { text: [...result.lines, '', formatBoard(record)].join('\n'), skipWrite: !result.changed }
   })
 }
@@ -205,7 +233,10 @@ export function handleGate(root, input) {
   const cwd = input.cwd || process.cwd()
   const file = boardFile(root, input.session_id)
   if (event === 'UserPromptSubmit') {
-    withBoard(root, input.session_id, cwd, (record) => { record.turn = { at: Date.now(), calls: 0, planned: false } })
+    const now = Date.now()
+    withBoard(root, input.session_id, cwd, (record) => { record.turn = { at: now, calls: 0, planned: false } })
+    // The session got a request: the tasks it took are under way.
+    for (const it of advanceTaken(listPending(root).filter((x) => x?.id), input.session_id, now)) writeItem(root, it)
     return null
   }
   if (event === 'PreToolUse' && fs.existsSync(file)) {
@@ -234,6 +265,7 @@ export function view(root, cwd, terminal) {
   const place = placeOf(cwd)
   const records = listBoards(root)
   for (const r of records) if (now - (r.updatedAt ?? 0) > KEEP_DAYS * DAY) removeFile(boardFile(root, r.sessionId))
+  for (const it of listPending(root)) if (it?.doneAt && now - it.doneAt > KEEP_DAYS * DAY) removeFile(pendingFile(root, it.id))
   const running = runningSessions()
   // This session: the board of the agent in the focused terminal.
   const mine = terminal
@@ -250,7 +282,7 @@ export function view(root, cwd, terminal) {
     now,
     scope: { level: place.level, name: place.name, node: place.node },
     current: current ? { ...current, name: sessions.find((s) => s.id === current.sessionId)?.name ?? current.goal } : null,
-    pending: pendingAt(root, place.scope).map((it) => ({
+    pending: pendingAt(root, place.scope).filter((it) => stageOfItem(it) === 'backlog').map((it) => ({
       ...it,
       place: placeName(it),
       isOpen: running.has(it.origin.sessionId),
@@ -337,6 +369,12 @@ function opsFor(command, positional, flags) {
     case 'defer': return [{ op: 'defer', ...(first ? { id: first } : {}), ...pick(flags) }]
     case 'take': return [{ op: 'take', id: first }]
     case 'resolve': return [{ op: 'resolve', id: first }]
+    case 'tasks': return [{ op: 'list', scope: 'tasks' }]
+    case 'pause': return [{ op: 'pause', id: first, reason: typeof flags.reason === 'string' ? flags.reason : positional.slice(1).join(' ') }]
+    case 'resume': return [{ op: 'resume', id: first }]
+    case 'stage': return [{ op: 'stage', id: first, stage: positional[1] }]
+    case 'link': return [{ op: 'link', id: first, ...(typeof flags.issue === 'string' ? { issue: flags.issue } : {}), ...(typeof flags.pr === 'string' ? { pr: flags.pr } : {}) }]
+    case 'task': return flags['from-session'] ? [{ op: 'task', ...(typeof flags.title === 'string' ? { title: flags.title } : {}) }] : null
     case 'ops': return JSON.parse(first ?? '[]')
     default: return null
   }
@@ -353,7 +391,7 @@ async function main() {
   const { positional, flags } = parseArgs(rest)
   const root = rootDir()
   if (!command || command === 'help' || flags.help) {
-    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 21).map((l) => l.slice(3)).join('\n') + '\n')
+    process.stdout.write(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(1, 26).map((l) => l.slice(3)).join('\n') + '\n')
     return
   }
   if (command === 'hook') {

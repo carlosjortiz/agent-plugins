@@ -72,7 +72,73 @@ test('defer moves a task to the pending store, and another session takes it', ()
   assert.equal(item.origin.sessionId, 's1')
   assert.match(board(w, ['pending'], { session: 's2' }).out, new RegExp(id + ' Fix the timeout'))
   assert.match(board(w, ['take', id], { session: 's2' }).out, new RegExp('took ' + id + ' as TA1\\n'))
-  assert.equal(fs.existsSync(path.join(w.store, 'pending', id + '.json')), false)
+  const taken = read(path.join(w.store, 'pending', id + '.json'))
+  assert.equal(taken.stage, 'todo')
+  assert.equal(taken.session.id, 's2')
+  assert.equal(taken.baseSha.length, 40)
+  assert.doesNotMatch(board(w, ['pending'], { session: 's2' }).out, new RegExp(id))
+})
+
+const itemOf = (w, id) => read(path.join(w.store, 'pending', id + '.json'))
+const deferNew = (w, title) => /as (P\w{4})/.exec(board(w, ['defer', '--title', title]).out)[1]
+const gate = (w, session, event) => board(w, ['gate'], { input: JSON.stringify({ session_id: session, cwd: w.project, ...event }) })
+
+test('a taken task is in progress once its session gets a request, or starts a step', () => {
+  const w = world()
+  const a = deferNew(w, 'First')
+  const b = deferNew(w, 'Second')
+  board(w, ['take', a], { session: 's2' })
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  assert.equal(itemOf(w, a).stage, 'progress')
+  board(w, ['take', b], { session: 's3' })
+  board(w, ['start', 'TA1'], { session: 's3' })
+  assert.equal(itemOf(w, b).stage, 'progress')
+})
+
+test('only a task in progress pauses, with a reason; resume clears it', () => {
+  const w = world()
+  const id = deferNew(w, 'Pausable')
+  assert.match(board(w, ['pause', id, '--reason', 'waiting']).out, /only a task in progress pauses/)
+  board(w, ['stage', id, 'progress'])
+  assert.match(board(w, ['pause', id]).out, /pause needs a reason/)
+  board(w, ['pause', id, '--reason', 'Waiting for #17'])
+  assert.deepEqual(itemOf(w, id).pause.reason, 'Waiting for #17')
+  assert.match(board(w, ['tasks']).out, new RegExp(id + ' \\[progress\\] Pausable \\(paused: Waiting for #17\\)'))
+  board(w, ['resume', id])
+  assert.equal(itemOf(w, id).pause, undefined)
+  board(w, ['pause', id, '--reason', 'again'])
+  board(w, ['stage', id, 'review'])
+  assert.equal(itemOf(w, id).pause, undefined)
+})
+
+test('stage and link set a task by hand, and resolve marks it done', () => {
+  const w = world()
+  const id = deferNew(w, 'By hand')
+  assert.match(board(w, ['stage', id, 'shipped']).out, /stage must be one of/)
+  board(w, ['link', id, '--issue', '#12', '--pr', '57'])
+  assert.deepEqual([itemOf(w, id).issue, itemOf(w, id).pr], [{ number: 12 }, { number: 57 }])
+  board(w, ['resolve', id])
+  const done = itemOf(w, id)
+  assert.equal(done.stage, 'done')
+  assert.ok(done.doneAt > 0)
+})
+
+test('task --from-session makes the current goal a task in progress of this session', () => {
+  const w = world()
+  assert.match(board(w, ['task', '--from-session']).out, /task needs a title/)
+  board(w, ['goal', 'Rework the anchor'])
+  const id = /task (P\w{4}) in progress/.exec(board(w, ['task', '--from-session']).out)[1]
+  const item = itemOf(w, id)
+  assert.deepEqual([item.title, item.stage, item.session.id], ['Rework the anchor', 'progress', 's1'])
+})
+
+test('a task taken on an issue-start branch links that issue', () => {
+  const w = world()
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
+  const id = deferNew(w, 'Icons')
+  board(w, ['take', id])
+  const item = itemOf(w, id)
+  assert.deepEqual([item.branch, item.issue], ['feat/42-stage-icons', { number: 42 }])
 })
 
 test('a finished task records the git changes made while it ran', () => {

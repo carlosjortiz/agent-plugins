@@ -13,7 +13,7 @@ export const DAY = 24 * 60 * 60 * 1000
 //   names the same task for the whole session.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
-export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve']
+export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
 const GROUP_ID = /^T[A-Z]+$/
 
@@ -88,14 +88,70 @@ export function formatBoard(board) {
   return out.join('\n')
 }
 
-// ---------- pending: one global list of work put off for later ----------
-//   Item = { id: 'P<4 chars>', title, detail?, createdAt, origin: { sessionId, cwd, home?, name } }
+// ---------- tasks: one global list of work, from put off for later to merged ----------
+//   Item = { id: 'P<4 chars>', title, detail?, createdAt, origin: { sessionId, cwd, home?, name },
+//            stage?, stageAt?, doneAt?, session?: { id, cwd, at }, branch?, base?, baseSha?,
+//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at } }
 //   The origin is where the item was put off: the session to open for its context. `home` is the
 //   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
+//   An item keeps its id for its whole life, through its stages (TASK_STAGES; none stored = backlog):
+//   backlog: put off, no agent yet (the Tasks panel's To do box). todo: an agent's session took it.
+//   progress: that session works on it; only here can it be paused, with a reason. review: its pull
+//   request is open. done: its pull request merged, its branch merged into its base, or set by hand.
+//   `branch`, `base` and `baseSha` are where the session worked when it took the item: its branch, the
+//   branch of the repository's main checkout when that is a linked worktree, and the commit it started from.
+
+export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
+export const stageOfItem = (item) => (TASK_STAGES.includes(item?.stage) ? item.stage : 'backlog')
+
+// The issue number a branch names, as issue-start makes them: feat/123-short-name.
+export function issueFromBranch(branch) {
+  const m = /(?:^|\/)(\d+)-/.exec(String(branch ?? ''))
+  return m ? Number(m[1]) : null
+}
+
+// Put an item in `stage`: when it got there, done's date, and nothing left of a stage it leaves.
+export function setStage(item, stage, now) {
+  if (stageOfItem(item) === stage) return
+  item.stage = stage
+  item.stageAt = now
+  if (stage === 'done') item.doneAt = now
+  else delete item.doneAt
+  if (stage !== 'progress') delete item.pause
+  if (stage === 'backlog') delete item.session
+}
+
+// The items a session took that it now works on (it got a request, or started a step): todo -> progress.
+export function advanceTaken(items, sessionId, now) {
+  const moved = []
+  for (const it of items) {
+    if (it.session?.id !== sessionId || stageOfItem(it) !== 'todo') continue
+    const next = { ...it }
+    setStage(next, 'progress', now)
+    moved.push(next)
+  }
+  return moved
+}
 
 export function formatPending(items) {
-  if (!items.length) return 'Pending is empty here.'
-  return items.map((it) => it.id + ' ' + it.title + (it.detail ? ' — ' + it.detail : '')).join('\n')
+  const backlog = items.filter((it) => stageOfItem(it) === 'backlog')
+  if (!backlog.length) return 'Pending is empty here.'
+  return backlog.map((it) => it.id + ' ' + it.title + (it.detail ? ' — ' + it.detail : '')).join('\n')
+}
+
+// Every task with its stage, the open ones first.
+export function formatTasks(items) {
+  if (!items.length) return 'No tasks here.'
+  const order = (it) => ['progress', 'todo', 'review', 'backlog', 'done'].indexOf(stageOfItem(it))
+  return [...items].sort((a, b) => order(a) - order(b)).map((it) => it.id + ' [' + stageOfItem(it) + '] ' + it.title
+    + (it.issue ? ' #' + it.issue.number : '') + (it.pr ? ' PR #' + it.pr.number + (it.pr.state ? ' ' + it.pr.state.toLowerCase() : '') : '')
+    + (it.pause ? ' (paused: ' + it.pause.reason + ')' : '')).join('\n')
+}
+
+// '#12', '12' -> 12; anything else -> null.
+function issueNumber(value) {
+  const m = /^#?(\d+)$/.exec(String(value ?? '').trim())
+  return m ? Number(m[1]) : null
 }
 
 // The items that belong inside `scope`, newest first.
@@ -148,18 +204,25 @@ function setFields(task, op, now, moves) {
 
 // Apply a list of operations. All or nothing: one bad operation changes nothing.
 // ctx: { pending: the items in scope, origin: this session ({ sessionId, cwd, name }), makeId: () => a new pending id }
-// Returns { error } or { board, lines, started, finished, changed, pendingAdd, pendingRemove }.
+// Returns { error } or { board, lines, started, finished, changed, items, linked }: `items` are the
+// task items to write (new or changed), `linked` the ids of those a session just took.
 export function applyOps(board, ops, now, ctx = {}) {
   if (!Array.isArray(ops) || !ops.length) return { error: 'ops must be a non-empty list' }
   const b = normalizeBoard(JSON.parse(JSON.stringify(board ?? {})))
-  const pending = ctx.pending ?? []
+  const put = new Map()
+  const linked = []
   const moves = { started: [], finished: [] }
   const lines = []
-  const pendingAdd = []
-  const pendingRemove = []
   let changed = false
   const find = (id) => b.tasks.find((t) => t.id === String(id ?? '').toUpperCase())
-  const findPending = (id) => pending.find((it) => it.id.toUpperCase() === String(id ?? '').toUpperCase() && !pendingRemove.includes(it.id))
+  // The item as this run left it: a copy, so the caller's list stays as stored.
+  const findPending = (id) => {
+    const key = String(id ?? '').toUpperCase()
+    const it = [...put.values()].find((x) => x.id.toUpperCase() === key) ?? (ctx.pending ?? []).find((x) => x.id.toUpperCase() === key)
+    return it ? JSON.parse(JSON.stringify(it)) : null
+  }
+  const items = () => [...(ctx.pending ?? []).filter((x) => !put.has(x.id)), ...put.values()]
+  const session = () => ({ id: ctx.origin?.sessionId, cwd: ctx.origin?.cwd, at: now })
   for (const [i, op] of ops.entries()) {
     const fail = (why) => ({ error: 'op ' + (i + 1) + ' (' + op?.op + '): ' + why })
     if (!op || !OPS.includes(op.op)) return fail('op must be one of ' + OPS.join(', '))
@@ -207,7 +270,7 @@ export function applyOps(board, ops, now, ctx = {}) {
       b.goal = currentGroup(b).goal
       changed = true
     } else if (op.op === 'list') {
-      lines.push(op.scope === 'pending' ? formatPending(pending) : formatBoard(b))
+      lines.push(op.scope === 'pending' ? formatPending(items()) : op.scope === 'tasks' ? formatTasks(items()) : formatBoard(b))
     } else if (op.op === 'defer') {
       // Put work off: a task of this board (it leaves the board), or a new item from a title.
       const task = op.id ? find(op.id) : null
@@ -219,33 +282,74 @@ export function applyOps(board, ops, now, ctx = {}) {
         b.tasks.splice(b.tasks.indexOf(task), 1)
         changed = true
       }
-      const same = [...pending, ...pendingAdd].find((it) => it.title === title && it.origin?.sessionId === ctx.origin?.sessionId && !pendingRemove.includes(it.id))
+      const same = items().find((it) => it.title === title && it.origin?.sessionId === ctx.origin?.sessionId && stageOfItem(it) === 'backlog')
       if (same) {
         lines.push(same.id + ' already pending')
         continue
       }
-      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin }
+      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: 'backlog', stageAt: now }
       if (detail) item.detail = detail
-      pendingAdd.push(item)
+      put.set(item.id, item)
       lines.push('deferred ' + (task ? task.id + ' ' : '') + 'as ' + item.id)
     } else if (op.op === 'take') {
+      // The item stays: it moves to todo and remembers the session that took it.
       const item = findPending(op.id)
       if (!item) return fail('no pending item ' + op.id + '; list with scope pending')
+      if (!['backlog', 'todo'].includes(stageOfItem(item))) return fail(item.id + ' is in ' + stageOfItem(item) + ', not waiting for an agent')
       const group = ensureGroup(b, now)
       const task = { id: nextTaskId(group), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
       if (item.detail) task.detail = item.detail
       b.tasks.push(task)
-      pendingRemove.push(item.id)
+      setStage(item, 'todo', now)
+      item.session = session()
+      put.set(item.id, item)
+      linked.push(item.id)
       lines.push('took ' + item.id + ' as ' + task.id)
       changed = true
     } else if (op.op === 'resolve') {
       const item = findPending(op.id)
       if (!item) return fail('no pending item ' + op.id)
-      pendingRemove.push(item.id)
+      setStage(item, 'done', now)
+      put.set(item.id, item)
       lines.push('resolved ' + item.id)
+    } else if (op.op === 'task') {
+      // This session's work as a task of its own, already in progress: the current goal unless titled.
+      const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : currentGroup(b)?.goal
+      if (!title) return fail('task needs a title, or a goal on this board')
+      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: 'progress', stageAt: now, session: session() }
+      put.set(item.id, item)
+      linked.push(item.id)
+      lines.push('task ' + item.id + ' in progress')
+    } else {
+      const item = findPending(op.id)
+      if (!item) return fail('no task ' + op.id + '; list with board tasks')
+      if (op.op === 'pause') {
+        if (stageOfItem(item) !== 'progress') return fail(item.id + ' is in ' + stageOfItem(item) + '; only a task in progress pauses')
+        if (typeof op.reason !== 'string' || !op.reason.trim()) return fail('pause needs a reason')
+        item.pause = { reason: op.reason.trim(), at: now }
+        lines.push('paused ' + item.id)
+      } else if (op.op === 'resume') {
+        if (!item.pause) return fail(item.id + ' is not paused')
+        delete item.pause
+        lines.push('resumed ' + item.id)
+      } else if (op.op === 'stage') {
+        if (!TASK_STAGES.includes(op.stage)) return fail('stage must be one of ' + TASK_STAGES.join(', '))
+        setStage(item, op.stage, now)
+        lines.push(item.id + ' in ' + op.stage)
+      } else if (op.op === 'link') {
+        if (op.issue === undefined && op.pr === undefined) return fail('link needs an issue or a pr')
+        for (const key of ['issue', 'pr']) {
+          if (op[key] === undefined) continue
+          const number = issueNumber(op[key])
+          if (!number) return fail(key + ' must be a number')
+          if (item[key]?.number !== number) item[key] = { number }
+        }
+        lines.push('linked ' + item.id)
+      }
+      put.set(item.id, item)
     }
   }
-  return { board: b, lines, started: moves.started, finished: moves.finished, changed, pendingAdd, pendingRemove }
+  return { board: b, lines, started: moves.started, finished: moves.finished, changed, items: [...put.values()], linked }
 }
 
 // The kanban column of a board's current group (its newest request), in column order.

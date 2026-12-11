@@ -78,6 +78,43 @@ export function workingCopy(dir) {
   }
 }
 
+// Where a session works, for a task it takes: the repository's main checkout, the branch and its commit,
+// and, in a linked worktree, the branch of the main checkout (the base it merges into). null outside git.
+export function branchInfo(dir) {
+  try {
+    const top = path.resolve(git(dir, ['rev-parse', '--show-toplevel']).trim())
+    const home = homeOf(top)
+    const repo = path.resolve(home) === top ? top : repoOf(home) ?? top
+    const name = (d) => {
+      const b = git(d, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()
+      return b && b !== 'HEAD' ? b : null
+    }
+    const branch = name(top)
+    const base = repo !== top ? name(repo) : null
+    return { repo, branch, base: base && base !== branch ? base : null, head: git(top, ['rev-parse', 'HEAD']).trim() }
+  } catch {
+    return null
+  }
+}
+
+// Whether `branch` moved past `from` and its tip is now in `base`: merged without a pull request.
+// null when git can't say (no such branch, no repository).
+export function mergedInto(repo, branch, base, from) {
+  let tip = ''
+  try {
+    tip = git(repo, ['rev-parse', '--verify', '--quiet', branch + '^{commit}']).trim()
+  } catch {
+    return null
+  }
+  if (!tip || tip === from) return false
+  try {
+    execFileSync('git', ['-C', repo, ...READ, 'merge-base', '--is-ancestor', tip, base], { stdio: 'ignore' })
+    return true
+  } catch (error) {
+    return error.status === 1 ? false : null
+  }
+}
+
 function countLines(file) {
   try {
     const stat = fs.statSync(file)
