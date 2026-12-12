@@ -29,6 +29,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board gate` | The same as a sync hook. After each user message it refuses an edit, or a tool call past the third, until the board changes for that request, and it refuses to end a turn while a step is in progress. A failure lets everything through. |
 | `board view --cwd <dir> [--terminal <id>]` | Prints the Tasks tab's data as JSON. |
 | `board agents --cwd <dir>...` | Prints the place's tasks (done ones for a week) and its open Claude sessions, each with the task it works on, as JSON (the anchor tab's board). Each task has `steps: { done, total }`, counted over every group that works for it. Starts `board refresh-tasks` in the background at most once a minute. |
+| `board serve [--port 47913]` | Answers `/view` and `/agents` over HTTP on 127.0.0.1 with what those commands print, and `/wait?since=<version>`, a long poll that ends when the board changes. See [The server](#the-server). |
 | `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. |
 | `board session-delete <id> --cwd <dir>` | Deletes a closed Claude session's transcript and board. |
 
@@ -66,9 +67,17 @@ node -e "import('./lib/store.js').then((s) => console.log(s.taskHistory(s.openSt
 
 Each write runs in a `BEGIN IMMEDIATE` transaction, so writers from many sessions take turns. A hook writes on every tool call. A writer that finds the database busy waits up to 5 s. Git and transcript reads run outside the transaction, so no session waits on another session's git.
 
-The database uses SQLite's rollback journal, not WAL. A WAL reader changes `board.db-shm` on every read. The Tasks tab watches this folder and reads it again on any change, so WAL would keep it reading. With the rollback journal, a read changes no file.
+The database uses SQLite's rollback journal, not WAL. A WAL reader changes `board.db-shm` on every read. The Tasks tab watches this folder while the server is down and reads it again on any change, so WAL would keep it reading. With the rollback journal, a read changes no file.
 
 The first process that opens a store with `boards/` or `pending/` imports them in the transaction that creates the tables. Groups and steps get new ids in the order the groups were made. A group whose step came from `take` works for that task. Then the process renames both folders with `.migrated`. A process that starts at the same time waits for that transaction and finds the import done.
+
+## The server
+
+Each `board view` or `board agents` starts node: 190 to 700 ms a read, measured. The herdr panels read about once a second while they show. `board serve` keeps the store open in one process and answers the same reads in 4 to 9 ms. It also says when the board changes: `/wait` ends when SQLite's `data_version` moves (another process committed) or Claude's `sessions` folder changes. It checks for changes every 250 ms.
+
+The server only reads. The CLI and the hooks keep writing to the database themselves.
+
+The herdr mods start it in herdr-core as the terminal `board-server` (`hc run --bg --no-parent --rm`) when a read finds no server, and read through the CLI until it answers. The server exits when its own code changes, so the next read starts the new code.
 
 ## A task's life
 
