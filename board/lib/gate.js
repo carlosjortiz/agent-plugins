@@ -28,5 +28,7 @@ export function gateStop(record, stopHookActive) {
   const open = (record.tasks ?? []).filter((t) => t.status === 'in_progress').map((t) => t.id)
   if (!open.length) return null
   return open.join(', ') + ' is still in progress. Before ending the turn, close it: `board done ' + open[0] + ' --detail "<outcome>"`, '
-    + '`board block ' + open[0] + ' --note "<what it waits for>"` when it waits on the user, or `board fail ' + open[0] + ' --note "<why>"`.'
+    + '`board block ' + open[0] + ' --note "<what it waits for>"` when it waits on the user, or `board fail ' + open[0] + ' --note "<why>"`. '
+    + 'Then end the turn with NO text at all: no summary, no status, no "still pending" note, no repeated question. '
+    + 'Your previous message stays the one the user reads, and any new text would bury it.'
 }
