@@ -24,6 +24,7 @@
 //   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
 //   board agents --cwd <dir>...    prints the open sessions of the place and their kanban column as JSON (several --cwd: { places })
 //   board session-delete <id> --cwd <dir>
+//   board serve [--port 47913]      answers view and agents over HTTP on 127.0.0.1, and /wait for changes
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -40,6 +41,7 @@ import {
 import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
+import { DEFAULT_PORT, serve } from './lib/server.js'
 
 const KEEP_OPS = 40
 const KEEP_DAYS = 30
@@ -463,6 +465,15 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
   }
 }
 
+// What `board agents` answers: one place, or with several an answer per place keyed by the folder as
+// given, read in one go.
+function agentsOf(root, cwds) {
+  const world = agentsWorld(root)
+  refreshSoon(root, world.items)
+  if (cwds.length === 1) return agentsHere(root, cwds[0], world)
+  return { now: Date.now(), places: Object.fromEntries(cwds.map((c) => [c, agentsHere(root, c, world)])) }
+}
+
 // ---------- tasks and GitHub ----------
 
 const REFRESH_EVERY = 60 * 1000
@@ -598,13 +609,16 @@ async function main() {
     return
   }
   if (command === 'agents') {
-    // Several --cwd: one answer per place, keyed by the folder as given, read in one run.
-    const world = agentsWorld(root)
-    refreshSoon(root, world.items)
     const cwds = [flags.cwd].flat().filter((c) => typeof c === 'string')
-    if (cwds.length > 1) {
-      process.stdout.write(JSON.stringify({ now: Date.now(), places: Object.fromEntries(cwds.map((c) => [c, agentsHere(root, c, world)])) }))
-    } else process.stdout.write(JSON.stringify(agentsHere(root, cwds[0] ?? process.cwd(), world)))
+    process.stdout.write(JSON.stringify(agentsOf(root, cwds.length ? cwds : [process.cwd()])))
+    return
+  }
+  if (command === 'serve') {
+    const log = (line) => process.stdout.write(new Date().toISOString() + ' ' + line + '\n')
+    const port = Number(flags.port ?? process.env.AGENT_BOARD_PORT ?? DEFAULT_PORT)
+    const answer = (route, params) => route === 'view' ? view(root, params.get('cwd'), params.get('terminal')) : agentsOf(root, params.getAll('cwd'))
+    const server = await serve(root, answer, { port, log }).catch((error) => fail('board serve: ' + error.message))
+    await server.closed
     return
   }
   if (command === 'refresh-tasks') {

@@ -779,3 +779,51 @@ test('agents with several --cwd answers each place as agents with one would', ()
     assert.deepEqual(rest, one(cwd))
   }
 })
+
+// `board serve` on a free port, for one test: its base URL and a stop that waits for it to end.
+async function served(w) {
+  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, AGENT_BOARD_NO_REFRESH: '1' }
+  const child = spawn(process.execPath, [CLI, 'serve', '--port', '0'], { cwd: w.project, env, stdio: ['ignore', 'pipe', 'inherit'] })
+  const port = await new Promise((resolve, reject) => {
+    let out = ''
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+      const found = /listening on 127\.0\.0\.1:(\d+)/.exec(out)
+      if (found) resolve(found[1])
+    })
+    child.once('exit', (code) => reject(new Error('serve exited with ' + code + ': ' + out)))
+  })
+  const ended = new Promise((resolve) => child.once('exit', resolve))
+  return { base: 'http://127.0.0.1:' + port, stop: () => { child.kill(); return ended } }
+}
+const get = async (url) => (await fetch(url)).json()
+const withoutNow = ({ now, ...rest }) => rest
+
+test('the server answers view and agents as the CLI does', async (t) => {
+  const w = world()
+  board(w, ['goal', 'Build it'], { session: 'busy', terminal: 't1' })
+  board(w, ['add', 'Test it', '--status', 'in_progress'], { session: 'busy', terminal: 't1' })
+  running(w, 1, 'busy', w.project)
+  const s = await served(w)
+  t.after(s.stop)
+  const q = encodeURIComponent(w.project)
+  assert.deepEqual(withoutNow(await get(s.base + '/view?cwd=' + q + '&terminal=t1')), withoutNow(JSON.parse(board(w, ['view', '--cwd', w.project, '--terminal', 't1']).out)))
+  assert.deepEqual(withoutNow(await get(s.base + '/agents?cwd=' + q)), withoutNow(JSON.parse(board(w, ['agents', '--cwd', w.project]).out)))
+  const both = await get(s.base + '/agents?cwd=' + q + '&cwd=*')
+  assert.deepEqual(Object.keys(both.places), [w.project, '*'])
+})
+
+test('a wait on the server ends when a command changes the board, and not before', async (t) => {
+  const w = world()
+  board(w, ['goal', 'Build it'])
+  const s = await served(w)
+  t.after(s.stop)
+  const { version } = await get(s.base + '/health')
+  const waiting = get(s.base + '/wait?since=' + version)
+  const early = await Promise.race([waiting.then(() => 'woke'), new Promise((resolve) => setTimeout(() => resolve('still waiting'), 600))])
+  assert.equal(early, 'still waiting')
+  board(w, ['add', 'Test it'])
+  const woke = await waiting
+  assert.ok(woke.version > version)
+  assert.deepEqual(await get(s.base + '/wait?since=' + (woke.version - 1)), { version: woke.version })
+})
