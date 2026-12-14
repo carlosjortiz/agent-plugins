@@ -318,8 +318,6 @@ export function handleGate(root, input) {
     const now = Date.now()
     withSession(db, sessionId, cwd, (session) => {
       session.turn = { at: now, calls: 0, planned: false }
-      // The session got a request: the tasks it took are under way.
-      for (const it of advanceTaken(listTasks(db, sessionId), sessionId, now)) saveTask(db, it, 'hook')
     })
     return null
   }

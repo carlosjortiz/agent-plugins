@@ -113,7 +113,7 @@ export function setStage(item, stage, now) {
   if (stage === 'backlog') delete item.session
 }
 
-// The items a session took that it now works on (it got a request, or started a step): todo -> progress.
+// The items a session took that it now works on (it started a step): todo -> progress.
 export function advanceTaken(items, sessionId, now) {
   const moved = []
   for (const it of items) {
@@ -313,13 +313,14 @@ export function applyOps(board, ops, now, ctx = {}) {
       put.set(item.id, item)
       lines.push('resolved ' + item.id)
     } else if (op.op === 'task') {
-      // This session's work as a task of its own, already in progress: the current goal unless titled.
+      // This session's work as a task of its own, already in progress (in todo with `auto`, until a
+      // step starts): the current goal unless titled.
       // The current group works for it from now on; with `auto` (the gate made it for the session's
       // branch) only a group with no step yet, else a new one.
       const current = currentGroup(b)
       const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : current?.goal
       if (!title) return fail('task needs a title, or a goal on this board')
-      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: 'progress', stageAt: now, session: session() }
+      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: op.auto ? 'todo' : 'progress', stageAt: now, session: session() }
       put.set(item.id, item)
       linked.push(item.id)
       const group = (op.auto ? emptyGroup(current) && current : current) || openGroup(title, item.id)

@@ -26,7 +26,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board stage P7K2 <stage>`, `board link P7K2 [--issue 12] [--pr 57]` | Sets a task's stage by hand; links its issue or pull request. |
 | `board ops '<json>'` | Runs a list of operations in one call. One bad operation changes nothing. |
 | `board hook` | Reads a Claude Code hook event on stdin and records the live activity. |
-| `board gate` | The same as a sync hook. After each user message it refuses an edit, or a tool call past the third, until the board changes for that request. On a branch that names an issue (`feat/42-x`, `story/7`) a session with no open task gets that issue's task first: it takes the one put off for the issue, or makes one in progress; never one another session works on, nor again one this session closed. Then an edit or a shell command (other than `board`) waits for a step in progress. It refuses to end a turn while a step is in progress, and stops a planned turn once when its latest request still has steps waiting and none blocked. A failure lets everything through. |
+| `board gate` | The same as a sync hook. After each user message it refuses an edit, or a tool call past the third, until the board changes for that request. On a branch that names an issue (`feat/42-x`, `story/7`) a session with no open task gets that issue's task first: it takes the one put off for the issue, or makes one, in todo until the session starts a step; never one another session works on, nor again one this session closed. Then an edit or a shell command (other than `board`) waits for a step in progress. It refuses to end a turn while a step is in progress, and stops a planned turn once when its latest request still has steps waiting and none blocked. A failure lets everything through. |
 | `board view --cwd <dir> [--terminal <id>]` | Prints the Tasks tab's data as JSON. |
 | `board agents --cwd <dir>...` | Prints the place's tasks (done ones for a week) and its open Claude sessions, each with the task it works on, as JSON (the anchor tab's board). Each task has `steps: { done, total }`, counted over every group that works for it. Starts `board refresh-tasks` in the background at most once a minute. |
 | `board serve [--port 47913]` | Answers `/view` and `/agents` over HTTP on 127.0.0.1 with what those commands print, and `/wait?since=<version>`, a long poll that ends when the board changes. See [The server](#the-server). |
@@ -82,8 +82,8 @@ The herdr mods start it in herdr-core as the terminal `board-server` (`hc run --
 ## A task's life
 
 ```
-defer ─▶ backlog ─take─▶ todo ─request or step─▶ progress ─PR open─▶ review ─PR merged─▶ done
-                                                   │ pause --reason / resume        (or the worktree branch merged into its base)
+defer ─▶ backlog ─take─▶ todo ─step started─▶ progress ─PR open─▶ review ─PR merged─▶ done
+            issue branch ─gate─┘                │ pause --reason / resume        (or the worktree branch merged into its base)
 ```
 
 Each stage change adds a row to `task_events`. The Tasks tab's To do box shows the backlog. The anchor tab shows every stage, and above it the open agents that work on no task.

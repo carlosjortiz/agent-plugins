@@ -88,16 +88,14 @@ test('defer moves a task to the pending store, and another session takes it', ()
 const deferNew = (w, title) => /as (P\w{4})/.exec(board(w, ['defer', '--title', title]).out)[1]
 const gate = (w, session, event) => board(w, ['gate'], { input: JSON.stringify({ session_id: session, cwd: w.project, ...event }) })
 
-test('a taken task is in progress once its session gets a request, or starts a step', () => {
+test('a taken task waits in todo through its session\'s requests, and is in progress once a step starts', () => {
   const w = world()
   const a = deferNew(w, 'First')
-  const b = deferNew(w, 'Second')
-  board(w, ['take', a], { session: 's2' })
+  const step = stepOf(board(w, ['take', a], { session: 's2' }).out)
   gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  assert.equal(itemOf(w, a).stage, 'todo')
+  board(w, ['start', step], { session: 's2' })
   assert.equal(itemOf(w, a).stage, 'progress')
-  const step = stepOf(board(w, ['take', b], { session: 's3' }).out)
-  board(w, ['start', step], { session: 's3' })
-  assert.equal(itemOf(w, b).stage, 'progress')
 })
 
 test('only a task in progress pauses, with a reason; resume clears it', () => {
@@ -216,8 +214,8 @@ test('each stage change of a task adds one row to its history, with who made it'
   const w = world()
   execFileSync('git', ['checkout', '-q', '-b', 'feat/history'], { cwd: w.project })
   const id = deferNew(w, 'Tracked')
-  board(w, ['take', id], { session: 's2' })
-  gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  const step = stepOf(board(w, ['take', id], { session: 's2' }).out)
+  board(w, ['start', step], { session: 's2' })
   board(w, ['take', id], { session: 's2' })
   const answer = fakeGh(w, [{ number: 8, state: 'OPEN', url: 'https://x/pull/8', closingIssuesReferences: [] }])
   board(w, ['refresh-tasks'])
@@ -226,7 +224,7 @@ test('each stage change of a task adds one row to its history, with who made it'
   board(w, ['refresh-tasks'])
   const history = taskHistory(openStore(w.store), id)
   assert.deepEqual(history.map((e) => [e.from, e.to, e.by]), [
-    [null, 'backlog', 'cli'], ['backlog', 'todo', 'cli'], ['todo', 'progress', 'hook'], ['progress', 'review', 'refresh'], ['review', 'done', 'refresh'],
+    [null, 'backlog', 'cli'], ['backlog', 'todo', 'cli'], ['todo', 'progress', 'cli'], ['progress', 'review', 'refresh'], ['review', 'done', 'refresh'],
   ], 'a refused take and a refresh that finds nothing new add no row')
   assert.ok(history.every((e, i) => e.at >= (history[i - 1]?.at ?? 0)))
   assert.equal(history.at(-1).at, itemOf(w, id).doneAt)
@@ -263,17 +261,21 @@ test('a branch names an issue only after a type prefix: feat/42-x, story/7', asy
 const tasksOf = (w) => listTasks(openStore(w.store))
 const prompt = (w, session = 's1') => gate(w, session, { hook_event_name: 'UserPromptSubmit', prompt: 'go' })
 
-test('a session on an issue branch with no task makes one in progress, linked, with no step and the turn unplanned', () => {
+test('a session on an issue branch with no task makes one in todo, linked, with no step and the turn unplanned', () => {
   const w = world()
   execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
   prompt(w)
   const [item] = tasksOf(w)
-  assert.deepEqual([item.stage, item.session.id, item.issue, item.branch, item.title], ['progress', 's1', { number: 42 }, 'feat/42-stage-icons', '#42 stage icons'])
+  assert.deepEqual([item.stage, item.session.id, item.issue, item.branch, item.title], ['todo', 's1', { number: 42 }, 'feat/42-stage-icons', '#42 stage icons'])
   assert.deepEqual(boardOf(w).tasks, [], 'no step to remove by hand')
   const edit = gate(w, 's1', { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {} }).out
   assert.equal(JSON.parse(edit).hookSpecificOutput.permissionDecision, 'deny', 'the request still needs its own plan')
   board(w, ['goal', 'Draw the icons'])
   assert.equal(boardOf(w).groups.at(-1).taskId, item.id, 'the plan works for the task')
+  prompt(w)
+  assert.equal(itemOf(w, item.id).stage, 'todo', 'a request alone is not work on it')
+  board(w, ['add', 'Draw them', '--status', 'in_progress'])
+  assert.equal(itemOf(w, item.id).stage, 'progress', 'its first step started')
 })
 
 test('a session on an issue branch takes the task put off for that issue instead of making another', () => {
@@ -284,7 +286,7 @@ test('a session on an issue branch takes the task put off for that issue instead
   prompt(w, 's2')
   assert.equal(tasksOf(w).length, 1)
   const item = itemOf(w, id)
-  assert.deepEqual([item.stage, item.session.id, item.branch], ['progress', 's2', 'feat/42-stage-icons'])
+  assert.deepEqual([item.stage, item.session.id, item.branch], ['todo', 's2', 'feat/42-stage-icons'])
   assert.deepEqual(boardOf(w, 's2').tasks, [], 'no step to remove by hand')
 })
 
@@ -293,7 +295,7 @@ test('a second session on the branch of a task under way, or one that closed its
   execFileSync('git', ['checkout', '-q', '-b', 'story/7'], { cwd: w.project })
   prompt(w, 's1')
   const [item] = tasksOf(w)
-  assert.deepEqual([item.issue, item.stage], [{ number: 7 }, 'progress'])
+  assert.deepEqual([item.issue, item.stage], [{ number: 7 }, 'todo'])
   prompt(w, 's2')
   assert.equal(tasksOf(w).length, 1, 'the verifying session does not duplicate it')
   board(w, ['stage', item.id, 'done'])
