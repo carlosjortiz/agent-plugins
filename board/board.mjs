@@ -503,6 +503,7 @@ function gh(args, cwd) {
 
 // What GitHub and git say of an open task now: its pull request (found by its branch, else the one
 // linked by hand), the issue that request closes, and the stage they put it in. {} when nothing new.
+// A task with a pull request moves only by it: its branch merged into the base is a merge for testing.
 export function checkTask(item) {
   const out = {}
   const fields = 'number,state,url,closingIssuesReferences'
@@ -514,7 +515,7 @@ export function checkTask(item) {
     if (closes && !item.issue) out.issue = { number: closes }
     if (pr.state === 'MERGED') out.stage = 'done'
     else if (pr.state === 'OPEN' && stageOfItem(item) !== 'review') out.stage = 'review'
-  } else if (stageOfItem(item) !== 'done' && item.base && item.baseSha && mergedInto(item.repo, item.branch, item.base, item.baseSha)) out.stage = 'done'
+  } else if (!item.pr && stageOfItem(item) !== 'done' && item.base && item.baseSha && mergedInto(item.repo, item.branch, item.base, item.baseSha)) out.stage = 'done'
   return out
 }
 
