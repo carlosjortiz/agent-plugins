@@ -41,7 +41,7 @@ import {
 import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
-import { syncPlaces, syncProjects } from './lib/sync.js'
+import { mirrorTasks } from './lib/mirror.js'
 import { DEFAULT_PORT, serve } from './lib/server.js'
 
 const KEEP_OPS = 40
@@ -536,7 +536,7 @@ export function checkTask(item) {
 }
 
 // Bring every open task of a repository up to date with GitHub and git: asked outside the write lock,
-// written in a transaction of its own that reads the task again. Then the synced GitHub projects.
+// written in a transaction of its own that reads the task again. Then the GitHub project mirror.
 export function refreshTasks(root, now = Date.now()) {
   const db = openStore(root)
   for (const stored of listTasks(db)) {
@@ -552,7 +552,7 @@ export function refreshTasks(root, now = Date.now()) {
       saveTask(db, item, 'refresh')
     })
   }
-  syncProjects(db, gh, now)
+  mirrorTasks(db, gh)
 }
 
 // Start a refresh in the background when the last one is a minute old (or `now`), so `board agents`
@@ -562,7 +562,7 @@ function refreshSoon(root, items, { now: right = false } = {}) {
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
   if (!right && now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
-  if (!right && !items.some((it) => watched(it, now) && it.repo) && !syncPlaces().length) return
+  if (!right && !items.some((it) => watched(it, now) && it.repo)) return
   writeJson(stamp, { at: now })
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }

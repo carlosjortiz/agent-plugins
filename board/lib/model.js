@@ -60,7 +60,7 @@ export function formatBoard(b) {
 // ---------- tasks: one global list of work, from put off for later to merged ----------
 //   Item = { id: '1280', title, detail?, createdAt, origin: { sessionId, cwd, home?, name },
 //            stage?, stageAt?, doneAt?, session?: { id, cwd, at }, branch?, base?, baseSha?,
-//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at }, startOn?, syncStatus? }
+//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at }, startOn?, mirrored? }
 //   The origin is where the item was put off: the session to open for its context. `home` is the
 //   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
 //   An item keeps its id for its whole life, through its stages (TASK_STAGES; none stored = backlog):
@@ -72,8 +72,8 @@ export function formatBoard(b) {
 //   branch of the repository's main checkout when that is a linked worktree, and the commit it started from.
 //   `startOn` holds the task in todo, whatever its session does, until something starts it: a command
 //   (`/aa:mode`) that a prompt of its session opens with, or another name (`issue-analyze`) for the skill
-//   that runs `board stage <id> progress`. `syncStatus` is the status its GitHub project item had at the
-//   last sync (lib/sync.js).
+//   that runs `board stage <id> progress`. `mirrored` is the stage last sent to its issue's GitHub
+//   project item (lib/mirror.js).
 
 export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
 // The stages of a task a session holds.
