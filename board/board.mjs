@@ -490,6 +490,15 @@ function agentsOf(root, cwds) {
 // ---------- tasks and GitHub ----------
 
 const REFRESH_EVERY = 60 * 1000
+const PR_AFTER_MERGE = 14 * 24 * 60 * 60 * 1000
+
+// Open tasks, and those a merge into their base put in done without a pull request: a branch merged
+// into its base for testing may still get its pull request, which then decides the stage.
+function watched(item, now) {
+  const stage = stageOfItem(item)
+  if (OPEN_STAGES.includes(stage)) return true
+  return stage === 'done' && !item.pr && Boolean(item.branch) && now - (item.doneAt ?? 0) < PR_AFTER_MERGE
+}
 
 // gh, or the command AGENT_BOARD_GH names as a JSON list (tests use a fake). null when it can't run.
 function gh(args, cwd) {
@@ -514,7 +523,7 @@ export function checkTask(item) {
     if (closes && !item.issue) out.issue = { number: closes }
     if (pr.state === 'MERGED') out.stage = 'done'
     else if (pr.state === 'OPEN' && stageOfItem(item) !== 'review') out.stage = 'review'
-  } else if (item.base && item.baseSha && mergedInto(item.repo, item.branch, item.base, item.baseSha)) out.stage = 'done'
+  } else if (stageOfItem(item) !== 'done' && item.base && item.baseSha && mergedInto(item.repo, item.branch, item.base, item.baseSha)) out.stage = 'done'
   return out
 }
 
@@ -523,12 +532,12 @@ export function checkTask(item) {
 export function refreshTasks(root, now = Date.now()) {
   const db = openStore(root)
   for (const stored of listTasks(db)) {
-    if (!OPEN_STAGES.includes(stageOfItem(stored)) || !stored.repo) continue
+    if (!watched(stored, now) || !stored.repo) continue
     const found = checkTask(stored)
     if (!Object.keys(found).length) continue
     writing(db, () => {
       const item = loadTask(db, stored.id)
-      if (!item || !OPEN_STAGES.includes(stageOfItem(item))) return
+      if (!item || !watched(item, now)) return
       if (found.pr && JSON.stringify(found.pr) !== JSON.stringify(item.pr)) item.pr = found.pr
       if (found.issue && !item.issue) item.issue = found.issue
       if (found.stage) setStage(item, found.stage, now)
@@ -543,7 +552,7 @@ function refreshSoon(root, items) {
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
   if (now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
-  if (!items.some((it) => OPEN_STAGES.includes(stageOfItem(it)) && it.repo)) return
+  if (!items.some((it) => watched(it, now) && it.repo)) return
   writeJson(stamp, { at: now })
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }

@@ -209,6 +209,25 @@ test('a worktree branch merged into its base without a pull request puts its tas
   assert.equal(itemOf(w, id).stage, 'done')
 })
 
+test('a pull request opened after the branch was merged into its base links to the task and puts it back in review', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  const answer = fakeGh(w, [])
+  const tree = path.join(w.base, 'tree')
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'feat/merged-first', tree], { cwd: w.project })
+  const id = deferNew(w, 'Merged into its base for testing')
+  board(w, ['take', id, '--cwd', tree], { session: 's9' })
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd })
+  git(tree, 'commit', '-q', '--allow-empty', '-m', 'work')
+  git(w.project, 'merge', '-q', '--ff-only', 'feat/merged-first')
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, id).stage, 'done')
+  answer([{ number: 434, state: 'OPEN', url: 'https://x/pull/434', closingIssuesReferences: [{ number: 425 }] }])
+  board(w, ['refresh-tasks'])
+  const item = itemOf(w, id)
+  assert.deepEqual([item.stage, item.pr?.number, item.issue], ['review', 434, { number: 425 }])
+})
+
 test('each stage change of a task adds one row to its history, with who made it', (t) => {
   t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
   const w = world()
