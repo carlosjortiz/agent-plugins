@@ -112,6 +112,18 @@ test('a task that starts on a command stays in todo through its steps until a pr
   assert.equal(itemOf(w, a).startOn, undefined)
 })
 
+test('a task that a skill starts stays in todo through prompts until the skill moves it to progress', () => {
+  const w = world()
+  const a = deferNew(w, 'First')
+  board(w, ['ops', JSON.stringify([{ op: 'stage', id: a, stage: 'todo', startOn: 'issue-analyze' }])])
+  const step = stepOf(board(w, ['take', a], { session: 's2' }).out)
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit', prompt: '/issue-analyze 12' })
+  board(w, ['start', step], { session: 's2' })
+  assert.equal(itemOf(w, a).stage, 'todo')
+  board(w, ['stage', a, 'progress'], { session: 's2' })
+  assert.equal(itemOf(w, a).stage, 'progress')
+})
+
 test('only a task in progress pauses, with a reason; resume clears it', () => {
   const w = world()
   const id = deferNew(w, 'Pausable')

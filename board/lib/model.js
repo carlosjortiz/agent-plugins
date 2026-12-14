@@ -70,8 +70,9 @@ export function formatBoard(b) {
 //   request is open. done: its pull request merged, its branch merged into its base, or set by hand.
 //   `branch`, `base` and `baseSha` are where the session worked when it took the item: its branch, the
 //   branch of the repository's main checkout when that is a linked worktree, and the commit it started from.
-//   `startOn` is a command (`/aa:mode`): the task waits in todo, whatever its session does, until a
-//   prompt of that session opens with it.
+//   `startOn` holds the task in todo, whatever its session does, until something starts it: a command
+//   (`/aa:mode`) that a prompt of its session opens with, or another name (`issue-analyze`) for the skill
+//   that runs `board stage <id> progress`.
 
 export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
 // The stages of a task a session holds.
@@ -346,7 +347,7 @@ export function applyOps(board, ops, now, ctx = {}) {
         lines.push('resumed #' + item.id)
       } else if (op.op === 'stage') {
         if (!TASK_STAGES.includes(op.stage)) return fail('stage must be one of ' + TASK_STAGES.join(', '))
-        if (op.startOn !== undefined && (typeof op.startOn !== 'string' || !op.startOn.startsWith('/'))) return fail('startOn must be a command such as /aa:mode')
+        if (op.startOn !== undefined && (typeof op.startOn !== 'string' || !op.startOn.trim())) return fail('startOn must name what starts the task, such as /aa:mode')
         setStage(item, op.stage, now)
         if (op.startOn && ['backlog', 'todo'].includes(op.stage)) item.startOn = op.startOn
         lines.push('#' + item.id + ' in ' + op.stage)
