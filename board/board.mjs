@@ -32,7 +32,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normPath, pendingInScope, sessionName,
-  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
+  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, autoTask, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
 } from './lib/model.js'
 import {
   activeStep, cacheFile, deleteBoard, listSessions, listTasks, loadBoard, loadSession, loadStep, loadTask, nextId,
@@ -295,6 +295,16 @@ export function handleHook(root, input) {
   }
 }
 
+// A session on an issue's branch works for that issue's task, whatever started it: it takes the item
+// put off for the issue, or makes the task. Before the turn opens, so the request still needs its plan.
+function taskForBranch(root, db, sessionId, cwd) {
+  const held = listTasks(db, sessionId).some((it) => OPEN_STAGES.includes(stageOfItem(it)))
+  const at = held ? null : branchInfo(cwd)
+  const plan = at?.branch && autoTask({ sessionId, branch: at.branch, repo: at.repo, items: listTasks(db) })
+  if (!plan) return
+  runOps(root, sessionId, cwd, [plan.take ? { op: 'take', id: plan.take, auto: true } : { op: 'task', title: plan.create, auto: true }])
+}
+
 // The sync hooks (UserPromptSubmit, PreToolUse, Stop) that keep the board in step with the work.
 // Returns the hook's JSON answer, or null to let the call through.
 export function handleGate(root, input) {
@@ -304,6 +314,7 @@ export function handleGate(root, input) {
   const event = input.hook_event_name
   const cwd = input.cwd || process.cwd()
   if (event === 'UserPromptSubmit') {
+    taskForBranch(root, db, sessionId, cwd)
     const now = Date.now()
     withSession(db, sessionId, cwd, (session) => {
       session.turn = { at: now, calls: 0, planned: false }

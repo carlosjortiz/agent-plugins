@@ -78,10 +78,28 @@ export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
 export const OPEN_STAGES = ['todo', 'progress', 'review']
 export const stageOfItem = (item) => (TASK_STAGES.includes(item?.stage) ? item.stage : 'backlog')
 
-// The issue number a branch names, as issue-start makes them: feat/123-short-name.
+// The issue number a branch names after a type prefix: issue-start's feat/123-short-name, or a story's
+// story/123. release/2024-12 names none.
 export function issueFromBranch(branch) {
-  const m = /(?:^|\/)(\d+)-/.exec(String(branch ?? ''))
+  const m = /(?:^|\/)(?:feat|fix|refactor|chore|perf|docs|test|build|ci|style|story)\/(\d+)(?:-|$)/.exec(String(branch ?? ''))
   return m ? Number(m[1]) : null
+}
+
+// What the gate does for a session on `branch` of `repo`: { take: id } the item put off for the
+// branch's issue, { create: title } a task for it, or null. Null when the branch names no issue, the
+// session holds an open task, it held one for this issue before (closed on purpose stays closed), or
+// another session works on it.
+export function autoTask({ sessionId, branch, repo, items }) {
+  const issue = issueFromBranch(branch)
+  if (!issue) return null
+  const mine = items.filter((it) => it.session?.id === sessionId)
+  if (mine.some((it) => OPEN_STAGES.includes(stageOfItem(it)))) return null
+  const same = items.filter((it) => it.issue?.number === issue && isUnder(it.repo ?? it.origin?.home ?? it.origin?.cwd, repo))
+  if (same.some((it) => it.session?.id === sessionId || OPEN_STAGES.includes(stageOfItem(it)))) return null
+  const waiting = same.find((it) => stageOfItem(it) === 'backlog')
+  if (waiting) return { take: waiting.id }
+  const name = branch.replace(/^.*?\/\d+-?/, '').replace(/-/g, ' ')
+  return { create: '#' + issue + (name ? ' ' + name : '') }
 }
 
 // Put an item in `stage`: when it got there, done's date, and nothing left of a stage it leaves.
@@ -269,17 +287,23 @@ export function applyOps(board, ops, now, ctx = {}) {
       const item = findPending(op.id)
       if (!item) return fail('no pending item ' + op.id + '; list with scope pending')
       if (!['backlog', 'todo'].includes(stageOfItem(item))) return fail(item.id + ' is in ' + stageOfItem(item) + ', not waiting for an agent')
+      // `auto`: the gate took it for the session's branch; the session plans its own steps.
       const current = currentGroup(b)
       const group = emptyGroup(current) ? current : openGroup(item.title, item.id)
       group.taskId = item.id
       if (!group.goal) group.goal = item.title
-      const task = { id: ctx.nextId(), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
-      if (item.detail) task.detail = item.detail
-      b.tasks.push(task)
       setStage(item, 'todo', now)
       item.session = session()
       put.set(item.id, item)
       linked.push(item.id)
+      if (op.auto) {
+        lines.push('took ' + item.id)
+        changed = true
+        continue
+      }
+      const task = { id: ctx.nextId(), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
+      if (item.detail) task.detail = item.detail
+      b.tasks.push(task)
       lines.push('took ' + item.id + ' as #' + task.id)
       changed = true
     } else if (op.op === 'resolve') {
@@ -290,14 +314,15 @@ export function applyOps(board, ops, now, ctx = {}) {
       lines.push('resolved ' + item.id)
     } else if (op.op === 'task') {
       // This session's work as a task of its own, already in progress: the current goal unless titled.
-      // The current group works for it from now on.
+      // The current group works for it from now on; with `auto` (the gate made it for the session's
+      // branch) only a group with no step yet, else a new one.
       const current = currentGroup(b)
       const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : current?.goal
       if (!title) return fail('task needs a title, or a goal on this board')
       const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: 'progress', stageAt: now, session: session() }
       put.set(item.id, item)
       linked.push(item.id)
-      const group = current ?? openGroup(title, item.id)
+      const group = (op.auto ? emptyGroup(current) && current : current) || openGroup(title, item.id)
       group.taskId = item.id
       if (!group.goal) group.goal = title
       lines.push('task ' + item.id + ' in progress')
