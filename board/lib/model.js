@@ -9,11 +9,10 @@ export const DAY = 24 * 60 * 60 * 1000
 //   Board = { goal, groups: Group[], tasks: Step[] }   (named as the Tasks panel reads them: a group is a
 //           request, a task is a step)
 //   Group = { id: '1286', goal, createdAt, taskId? }   one per request; the last one is the current group.
-//           taskId: the task (P7K2) the request works for.
+//           taskId: the task ('1280') the request works for.
 //   Step  = { id: '1287', group: '1286', title, status, phase?, detail?, note?, startedAt?, endedAt?, ops: Op[], git? }
-//   Ids are digit strings from one sequence that every request and step of every session shares
+//   Ids are digit strings from one sequence that every request, step and task of every session shares
 //   (ctx.nextId), so a number names one thing for good. Text shows them as #1287.
-//   legacyId: the id a group or step had in the JSON store (TA, TA1), when it came from there.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
 export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task']
@@ -25,17 +24,16 @@ function numberOf(value) {
   return m ? Number(m[1]) : null
 }
 
-// A step or group as the command line names it ('12', '#12', 12) -> its id ('12'), or null.
+// A step, group or task as the command line names it ('12', '#12', 12) -> its id ('12'), or null.
 export function idOf(value) {
   const n = numberOf(value)
   return n === null ? null : String(n)
 }
 
-// Why `value` names no step or group of `list`. An id from the JSON store (TA1) says what it is now.
-function notAnId(value, list) {
+// Why `value` is no id.
+function notAnId(value) {
   if (value === undefined || value === null || String(value).trim() === '') return 'needs an id, like 12 (a shell reads #12 as a comment: write 12 or "#12")'
-  const old = list.find((x) => x.legacyId && x.legacyId.toUpperCase() === String(value).trim().toUpperCase())
-  return value + ' is not an id: ids are numbers now, like 12' + (old ? '; ' + value + ' is #' + old.id : ' (board list shows them)')
+  return value + ' is not an id: ids are numbers, like 12 (board list shows them)'
 }
 
 export function currentGroup(board) {
@@ -60,7 +58,7 @@ export function formatBoard(b) {
 }
 
 // ---------- tasks: one global list of work, from put off for later to merged ----------
-//   Item = { id: 'P<4 chars>', title, detail?, createdAt, origin: { sessionId, cwd, home?, name },
+//   Item = { id: '1280', title, detail?, createdAt, origin: { sessionId, cwd, home?, name },
 //            stage?, stageAt?, doneAt?, session?: { id, cwd, at }, branch?, base?, baseSha?,
 //            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at } }
 //   The origin is where the item was put off: the session to open for its context. `home` is the
@@ -129,14 +127,14 @@ export function advanceTaken(items, sessionId, now) {
 export function formatPending(items) {
   const backlog = items.filter((it) => stageOfItem(it) === 'backlog')
   if (!backlog.length) return 'Pending is empty here.'
-  return backlog.map((it) => it.id + ' ' + it.title + (it.detail ? ' — ' + it.detail : '')).join('\n')
+  return backlog.map((it) => '#' + it.id + ' ' + it.title + (it.detail ? ' — ' + it.detail : '')).join('\n')
 }
 
 // Every task with its stage, the open ones first.
 export function formatTasks(items) {
   if (!items.length) return 'No tasks here.'
   const order = (it) => ['progress', 'todo', 'review', 'backlog', 'done'].indexOf(stageOfItem(it))
-  return [...items].sort((a, b) => order(a) - order(b)).map((it) => it.id + ' [' + stageOfItem(it) + '] ' + it.title
+  return [...items].sort((a, b) => order(a) - order(b)).map((it) => '#' + it.id + ' [' + stageOfItem(it) + '] ' + it.title
     + (it.issue ? ' #' + it.issue.number : '') + (it.pr ? ' PR #' + it.pr.number + (it.pr.state ? ' ' + it.pr.state.toLowerCase() : '') : '')
     + (it.pause ? ' (paused: ' + it.pause.reason + ')' : '')).join('\n')
 }
@@ -178,7 +176,7 @@ function setFields(task, op, now, moves) {
 
 // Apply a list of operations. All or nothing: one bad operation changes nothing.
 // ctx: { pending: the items in scope, mine: the items this session took (any scope), origin: this session
-//        ({ sessionId, cwd, name }), makeId: () => a new pending id, nextId: () => a new step or group id }
+//        ({ sessionId, cwd, name }), nextId: () => a new id for a step, group or task }
 // Returns { error } or { board, lines, started, finished, changed, items, linked }: `items` are the
 // task items to write (new or changed), `linked` the ids of those a session just took.
 export function applyOps(board, ops, now, ctx = {}) {
@@ -192,15 +190,17 @@ export function applyOps(board, ops, now, ctx = {}) {
   // The step or group `value` names: { found } or { why } it names none.
   const named = (list, value, what) => {
     const id = idOf(value)
-    if (id === null) return { why: notAnId(value, list) }
+    if (id === null) return { why: notAnId(value) }
     const found = list.find((x) => x.id === id)
     return found ? { found } : { why: 'no ' + what + ' #' + id }
   }
-  // The item as this run left it: a copy, so the caller's list stays as stored.
-  const findPending = (id) => {
-    const key = String(id ?? '').toUpperCase()
-    const it = [...put.values()].find((x) => x.id.toUpperCase() === key) ?? (ctx.pending ?? []).find((x) => x.id.toUpperCase() === key)
-    return it ? JSON.parse(JSON.stringify(it)) : null
+  // The task `value` names, as this run left it: { found } a copy, so the caller's list stays as stored,
+  // or { why } it names none.
+  const namedTask = (value, missing) => {
+    const id = idOf(value)
+    if (id === null) return { why: notAnId(value) }
+    const it = put.get(id) ?? (ctx.pending ?? []).find((x) => x.id === id)
+    return it ? { found: JSON.parse(JSON.stringify(it)) } : { why: missing(id) }
   }
   const items = () => [...(ctx.pending ?? []).filter((x) => !put.has(x.id)), ...put.values()]
   const session = () => ({ id: ctx.origin?.sessionId, cwd: ctx.origin?.cwd, at: now })
@@ -275,19 +275,19 @@ export function applyOps(board, ops, now, ctx = {}) {
       }
       const same = items().find((it) => it.title === title && it.origin?.sessionId === ctx.origin?.sessionId && stageOfItem(it) === 'backlog')
       if (same) {
-        lines.push(same.id + ' already pending')
+        lines.push('#' + same.id + ' already pending')
         continue
       }
-      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: 'backlog', stageAt: now }
+      const item = { id: ctx.nextId(), title, createdAt: now, origin: ctx.origin, stage: 'backlog', stageAt: now }
       if (detail) item.detail = detail
       put.set(item.id, item)
-      lines.push('deferred ' + (task ? '#' + task.id + ' ' : '') + 'as ' + item.id)
+      lines.push('deferred ' + (task ? '#' + task.id + ' ' : '') + 'as #' + item.id)
     } else if (op.op === 'take') {
       // The item stays: it moves to todo and remembers the session that took it. Its step goes in a
       // group that works for it: the current one while it has no step, else a new one.
-      const item = findPending(op.id)
-      if (!item) return fail('no pending item ' + op.id + '; list with scope pending')
-      if (!['backlog', 'todo'].includes(stageOfItem(item))) return fail(item.id + ' is in ' + stageOfItem(item) + ', not waiting for an agent')
+      const { found: item, why } = namedTask(op.id, (id) => 'no pending item #' + id + '; list with scope pending')
+      if (why) return fail(why)
+      if (!['backlog', 'todo'].includes(stageOfItem(item))) return fail('#' + item.id + ' is in ' + stageOfItem(item) + ', not waiting for an agent')
       // `auto`: the gate took it for the session's branch; the session plans its own steps.
       const current = currentGroup(b)
       const group = emptyGroup(current) ? current : openGroup(item.title, item.id)
@@ -298,21 +298,21 @@ export function applyOps(board, ops, now, ctx = {}) {
       put.set(item.id, item)
       linked.push(item.id)
       if (op.auto) {
-        lines.push('took ' + item.id)
+        lines.push('took #' + item.id)
         changed = true
         continue
       }
-      const task = { id: ctx.nextId(), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending ' + item.id }
+      const task = { id: ctx.nextId(), group: group.id, title: item.title, status: 'pending', ops: [], note: 'from pending #' + item.id }
       if (item.detail) task.detail = item.detail
       b.tasks.push(task)
-      lines.push('took ' + item.id + ' as #' + task.id)
+      lines.push('took #' + item.id + ' as #' + task.id)
       changed = true
     } else if (op.op === 'resolve') {
-      const item = findPending(op.id)
-      if (!item) return fail('no pending item ' + op.id)
+      const { found: item, why } = namedTask(op.id, (id) => 'no pending item #' + id)
+      if (why) return fail(why)
       setStage(item, 'done', now)
       put.set(item.id, item)
-      lines.push('resolved ' + item.id)
+      lines.push('resolved #' + item.id)
     } else if (op.op === 'task') {
       // This session's work as a task of its own, already in progress (in todo with `auto`, until a
       // step starts): the current goal unless titled.
@@ -321,30 +321,30 @@ export function applyOps(board, ops, now, ctx = {}) {
       const current = currentGroup(b)
       const title = typeof op.title === 'string' && op.title.trim() ? op.title.trim() : current?.goal
       if (!title) return fail('task needs a title, or a goal on this board')
-      const item = { id: ctx.makeId(), title, createdAt: now, origin: ctx.origin, stage: op.auto ? 'todo' : 'progress', stageAt: now, session: session() }
+      const item = { id: ctx.nextId(), title, createdAt: now, origin: ctx.origin, stage: op.auto ? 'todo' : 'progress', stageAt: now, session: session() }
       put.set(item.id, item)
       linked.push(item.id)
       const group = (op.auto ? emptyGroup(current) && current : current) || openGroup(title, item.id)
       group.taskId = item.id
       if (!group.goal) group.goal = title
-      lines.push('task ' + item.id + ' in progress')
+      lines.push('task #' + item.id + ' in progress')
       changed = true
     } else {
-      const item = findPending(op.id)
-      if (!item) return fail('no task ' + op.id + '; list with board tasks')
+      const { found: item, why } = namedTask(op.id, (id) => 'no task #' + id + '; list with board tasks')
+      if (why) return fail(why)
       if (op.op === 'pause') {
-        if (stageOfItem(item) !== 'progress') return fail(item.id + ' is in ' + stageOfItem(item) + '; only a task in progress pauses')
+        if (stageOfItem(item) !== 'progress') return fail('#' + item.id + ' is in ' + stageOfItem(item) + '; only a task in progress pauses')
         if (typeof op.reason !== 'string' || !op.reason.trim()) return fail('pause needs a reason')
         item.pause = { reason: op.reason.trim(), at: now }
-        lines.push('paused ' + item.id)
+        lines.push('paused #' + item.id)
       } else if (op.op === 'resume') {
-        if (!item.pause) return fail(item.id + ' is not paused')
+        if (!item.pause) return fail('#' + item.id + ' is not paused')
         delete item.pause
-        lines.push('resumed ' + item.id)
+        lines.push('resumed #' + item.id)
       } else if (op.op === 'stage') {
         if (!TASK_STAGES.includes(op.stage)) return fail('stage must be one of ' + TASK_STAGES.join(', '))
         setStage(item, op.stage, now)
-        lines.push(item.id + ' in ' + op.stage)
+        lines.push('#' + item.id + ' in ' + op.stage)
       } else if (op.op === 'link') {
         if (op.issue === undefined && op.pr === undefined && op.branch === undefined) return fail('link needs an issue, a pr or a branch')
         if (op.branch !== undefined) {
@@ -357,7 +357,7 @@ export function applyOps(board, ops, now, ctx = {}) {
           if (!number) return fail(key + ' must be a number')
           if (item[key]?.number !== number) item[key] = { number }
         }
-        lines.push('linked ' + item.id)
+        lines.push('linked #' + item.id)
       }
       put.set(item.id, item)
     }
