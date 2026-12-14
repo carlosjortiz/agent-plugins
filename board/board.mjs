@@ -315,18 +315,22 @@ export function handleGate(root, input) {
   const seen = loadSession(db, sessionId)
   if (!seen) return null
   if (event === 'PreToolUse') {
+    const refuse = (deny) => deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: deny } } : null
+    const stepActive = () => Boolean(activeStep(db, sessionId))
     // Most calls leave the turn as it is (it is planned): answer them without the write lock.
-    if (gateTool(seen.turn, input.tool_name, input.tool_input).turn === seen.turn) return null
+    const quick = gateTool(seen.turn, input.tool_name, input.tool_input, stepActive)
+    if (quick.turn === seen.turn) return refuse(quick.deny)
     return withSession(db, sessionId, cwd, (session) => {
-      const { turn, deny } = gateTool(session.turn, input.tool_name, input.tool_input)
-      if (turn === session.turn) return { skipWrite: true }
+      const { turn, deny } = gateTool(session.turn, input.tool_name, input.tool_input, stepActive)
+      if (turn === session.turn && !deny) return { skipWrite: true }
       session.turn = turn
-      return deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: deny } } : null
+      return refuse(deny)
     })
   }
   if (event === 'Stop') {
-    const open = (loadBoard(db, sessionId)?.tasks ?? []).map((t) => ({ id: t.id, status: t.status }))
-    const reason = gateStop({ turn: seen.turn, tasks: open }, input.stop_hook_active)
+    const record = loadBoard(db, sessionId)
+    const tasks = (record?.tasks ?? []).map((t) => ({ id: t.id, status: t.status, group: t.group }))
+    const reason = gateStop({ turn: seen.turn, tasks, group: record?.groups.at(-1)?.id }, input.stop_hook_active)
     if (reason) return { decision: 'block', reason }
     if (seen.turn) {
       withSession(db, sessionId, cwd, (session) => {

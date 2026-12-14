@@ -629,14 +629,42 @@ test('the gate refuses edits and long work on a request the board does not have'
   assert.equal(call('Grep'), '')
   assert.equal(call('Bash', { command: 'git log' }), '')
   assert.ok(denied(call('Read')), 'the fourth call needs the board')
-  // Any board change plans the turn; a subagent is never gated.
+  // Any board change plans the turn; then an edit or a shell command waits for a step in progress.
   board(w, ['goal', 'Change x'])
   board(w, ['add', 'Edit x'])
+  assert.ok(denied(call('Edit')), 'a planned edit needs a step in progress')
+  assert.ok(denied(call('Bash', { command: 'git status' })), 'so does a shell command')
+  assert.equal(call('Read'), '', 'reading needs no step')
+  assert.equal(call('Bash', { command: 'board list' }), '')
+  board(w, ['start', '2'])
   assert.equal(call('Edit'), '')
+  assert.equal(call('Bash', { command: 'git status' }), '')
+  board(w, ['done', '2'])
+  assert.ok(denied(call('Edit')), 'nothing in progress again')
+  // A subagent is never gated.
   gate({ hook_event_name: 'UserPromptSubmit', prompt: 'and y' })
   assert.equal(gate({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {}, agent_id: 'sub' }), '')
-  board(w, ['add', 'Edit y', '--group', '1'])
+  board(w, ['add', 'Edit y', '--group', '1', '--status', 'in_progress'])
   assert.equal(call('Edit'), '')
+})
+
+test('the gate stops a planned turn once when its request has steps waiting and none blocked', () => {
+  const w = world()
+  const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'do a and b' })
+  board(w, ['goal', 'A and b'])
+  board(w, ['add', 'Do a', '--status', 'done'])
+  board(w, ['add', 'Do b'])
+  const answer = JSON.parse(gate({ hook_event_name: 'Stop' }))
+  assert.equal(answer.decision, 'block')
+  assert.match(answer.reason, /^3 of #1 still waiting, .*`board start 3`.*`board block 3 --note/)
+  assert.equal(gate({ hook_event_name: 'Stop', stop_hook_active: true }), '', 'never twice in a row')
+  board(w, ['block', '3', '--note', 'waits for the go'])
+  assert.equal(gate({ hook_event_name: 'Stop' }), '', 'a blocked step says why it stops')
+  // A turn answered without a plan is not stopped for an earlier request's steps.
+  board(w, ['update', '3', '--status', 'pending'])
+  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'what is b?' })
+  assert.equal(gate({ hook_event_name: 'Stop' }), '')
 })
 
 test('the gate keeps the turn open while a task is in progress', () => {
