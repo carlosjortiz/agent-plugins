@@ -322,6 +322,42 @@ test('a second session on the branch of a task under way, or one that closed its
   assert.deepEqual(tasksOf(w).map((it) => it.stage), ['done'], 'a task closed on purpose stays closed')
 })
 
+// What herdr's Create task button leaves: a task with no session, linked to its branch, in todo.
+const planned = (w, title, link) => {
+  const id = /as (P\w{4})/.exec(board(w, ['defer', '--title', title], { session: 'herdr' }).out)[1]
+  board(w, ['ops', JSON.stringify([{ op: 'link', id, ...link }, { op: 'stage', id, stage: 'todo' }])], { session: 'herdr' })
+  return id
+}
+
+test('a session on the branch of a task planned with no issue takes it', () => {
+  const w = world()
+  const id = planned(w, 'Refactor tabs', { branch: 'feat/refactor-tabs' })
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/refactor-tabs'], { cwd: w.project })
+  prompt(w, 's2')
+  assert.equal(tasksOf(w).length, 1)
+  const item = itemOf(w, id)
+  assert.deepEqual([item.stage, item.session.id, item.branch, item.issue], ['todo', 's2', 'feat/refactor-tabs', undefined])
+  assert.deepEqual(boardOf(w, 's2').tasks, [], 'no step to remove by hand')
+})
+
+test('a session on an issue branch takes the task planned for it in todo, once', () => {
+  const w = world()
+  const id = planned(w, 'Stage icons', { issue: '42', branch: 'feat/42-stage-icons' })
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
+  prompt(w, 's2')
+  prompt(w, 's3')
+  assert.equal(tasksOf(w).length, 1)
+  assert.deepEqual([itemOf(w, id).session.id, itemOf(w, id).issue], ['s2', { number: 42 }])
+})
+
+test('link refuses an empty branch', () => {
+  const w = world()
+  const id = deferNew(w, 'X')
+  const r = board(w, ['link', id, '--branch', ' '])
+  assert.equal(r.code, 1)
+  assert.match(r.out, /branch must be a branch name/)
+})
+
 test('a session on a branch that names no issue gets no task', () => {
   const w = world()
   for (const branch of ['release/2024-12', 'feat/no-number']) {

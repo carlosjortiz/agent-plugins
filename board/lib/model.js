@@ -85,19 +85,20 @@ export function issueFromBranch(branch) {
   return m ? Number(m[1]) : null
 }
 
-// What the gate does for a session on `branch` of `repo`: { take: id } the item put off for the
-// branch's issue, { create: title } a task for it, or null. Null when the branch names no issue, the
-// session holds an open task, it held one for this issue before (closed on purpose stays closed), or
-// another session works on it.
+// What the gate does for a session on `branch` of `repo`: { take: id } the task waiting for the branch
+// (linked to it, or to the issue it names), { create: title } a task for the branch's issue, or null.
+// Waiting: in backlog, or in todo with no session (herdr's Create task button). Null when the session
+// holds an open task, it held one for this branch before (closed on purpose stays closed), another
+// session works on it, or nothing waits and the branch names no issue.
 export function autoTask({ sessionId, branch, repo, items }) {
   const issue = issueFromBranch(branch)
-  if (!issue) return null
-  const mine = items.filter((it) => it.session?.id === sessionId)
-  if (mine.some((it) => OPEN_STAGES.includes(stageOfItem(it)))) return null
-  const same = items.filter((it) => it.issue?.number === issue && isUnder(it.repo ?? it.origin?.home ?? it.origin?.cwd, repo))
-  if (same.some((it) => it.session?.id === sessionId || OPEN_STAGES.includes(stageOfItem(it)))) return null
-  const waiting = same.find((it) => stageOfItem(it) === 'backlog')
+  if (items.some((it) => it.session?.id === sessionId && OPEN_STAGES.includes(stageOfItem(it)))) return null
+  const same = items.filter((it) => (it.branch === branch || (issue && it.issue?.number === issue)) && isUnder(it.repo ?? it.origin?.home ?? it.origin?.cwd, repo))
+  const waits = (it) => stageOfItem(it) === 'backlog' || (stageOfItem(it) === 'todo' && !it.session)
+  if (same.some((it) => it.session?.id === sessionId || (OPEN_STAGES.includes(stageOfItem(it)) && !waits(it)))) return null
+  const waiting = same.find(waits)
   if (waiting) return { take: waiting.id }
+  if (!issue) return null
   const name = branch.replace(/^.*?\/\d+-?/, '').replace(/-/g, ' ')
   return { create: '#' + issue + (name ? ' ' + name : '') }
 }
@@ -345,7 +346,11 @@ export function applyOps(board, ops, now, ctx = {}) {
         setStage(item, op.stage, now)
         lines.push(item.id + ' in ' + op.stage)
       } else if (op.op === 'link') {
-        if (op.issue === undefined && op.pr === undefined) return fail('link needs an issue or a pr')
+        if (op.issue === undefined && op.pr === undefined && op.branch === undefined) return fail('link needs an issue, a pr or a branch')
+        if (op.branch !== undefined) {
+          if (typeof op.branch !== 'string' || !op.branch.trim()) return fail('branch must be a branch name')
+          item.branch = op.branch.trim()
+        }
         for (const key of ['issue', 'pr']) {
           if (op[key] === undefined) continue
           const number = numberOf(op[key])

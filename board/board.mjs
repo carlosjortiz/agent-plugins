@@ -585,7 +585,7 @@ function opsFor(command, positional, flags) {
     case 'pause': return [{ op: 'pause', id: first, reason: typeof flags.reason === 'string' ? flags.reason : positional.slice(1).join(' ') }]
     case 'resume': return [{ op: 'resume', id: first }]
     case 'stage': return [{ op: 'stage', id: first, stage: positional[1] }]
-    case 'link': return [{ op: 'link', id: first, ...(typeof flags.issue === 'string' ? { issue: flags.issue } : {}), ...(typeof flags.pr === 'string' ? { pr: flags.pr } : {}) }]
+    case 'link': return [{ op: 'link', id: first, ...(typeof flags.issue === 'string' ? { issue: flags.issue } : {}), ...(typeof flags.pr === 'string' ? { pr: flags.pr } : {}), ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}) }]
     case 'task': return flags['from-session'] ? [{ op: 'task', ...(typeof flags.title === 'string' ? { title: flags.title } : {}) }] : null
     case 'ops': return JSON.parse(first ?? '[]')
     default: return null
