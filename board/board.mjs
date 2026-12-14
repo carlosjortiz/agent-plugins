@@ -415,14 +415,16 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
   const inside = (dir) => all || roots.some((r) => isUnder(homeOf(dir), r))
   const byId = new Map(world.sessions.map((r) => [r.sessionId, r]))
   const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && inside(s.cwd))
-  const names = new Map()
-  for (const dir of new Set(open.map((s) => s.cwd))) {
-    if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
-    for (const s of world.names.get(dir)) names.set(s.id, s.name)
-  }
   const now = Date.now()
   const live = new Set(world.running.map((s) => s.sessionId))
   const tasks = (all ? [...world.items].sort((a, b) => b.createdAt - a.createdAt) : pendingInScope(world.items, roots)).filter((it) => !(stageOfItem(it) === 'done' && now - (it.doneAt ?? 0) > SHOW_DONE))
+  // The names of the open sessions, and of the closed ones an open task still waits on (its card resumes them).
+  const waiting = tasks.filter((it) => it.session?.cwd && !live.has(it.session.id) && OPEN_STAGES.includes(stageOfItem(it))).map((it) => it.session.cwd)
+  const names = new Map()
+  for (const dir of new Set([...open.map((s) => s.cwd), ...waiting])) {
+    if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
+    for (const s of world.names.get(dir)) names.set(s.id, s.name)
+  }
   // The open task each session works on: the one it moved last.
   const taskOf = new Map()
   for (const it of [...tasks].sort((a, b) => (a.stageAt ?? 0) - (b.stageAt ?? 0))) if (it.session && OPEN_STAGES.includes(stageOfItem(it))) taskOf.set(it.session.id, it.id)
@@ -446,7 +448,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       pr: it.pr ? { ...it.pr, url: it.pr.url ?? (it.web ? it.web + '/pull/' + it.pr.number : null) } : null,
       branch: it.branch ?? null,
       merged: stageOfItem(it) === 'done' && !it.pr && Boolean(it.base) ? it.base : null,
-      session: it.session ? { id: it.session.id, cwd: it.session.cwd, open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
+      session: it.session ? { id: it.session.id, cwd: it.session.cwd, name: names.get(it.session.id) ?? sessionName(null, null, byId.get(it.session.id), it.session.id), open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
       // The steps of every request that works for it, in any session.
       steps: world.steps.get(it.id) ?? { done: 0, total: 0 },
     })),

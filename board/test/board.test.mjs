@@ -691,6 +691,15 @@ test('agents lists the place\'s tasks, and which open session works on each', ()
   assert.deepEqual([agents.worker.work, agents.loose.work], [taken, null])
 })
 
+test('agents names the closed session of an open task, so the card can resume it', () => {
+  const w = world()
+  const id = deferNew(w, 'Now')
+  board(w, ['goal', 'Fix the parser'], { session: 'worker', terminal: 't7' })
+  board(w, ['take', id], { session: 'worker', terminal: 't7' })
+  const task = JSON.parse(board(w, ['agents', '--cwd', w.project]).out).tasks.find((x) => x.id === id)
+  assert.deepEqual([task.session.id, task.session.open, task.session.name], ['worker', false, 'Fix the parser'])
+})
+
 test('agents with the place * lists every place\'s tasks and open sessions', () => {
   const w = world()
   const other = path.join(w.base, 'elsewhere')
