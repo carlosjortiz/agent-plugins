@@ -9,14 +9,14 @@
 //   board block 12 --note "<what decision or thing it waits for>"      board fail 12 --note "<why it failed>"
 //   board remove 12                 board list                      board pending
 //   board defer [12] [--title t] [--detail "<context for a later session>"]
-//   board take P7K2                 board resolve P7K2
-// Groups and steps share one sequence of numbers, so 12 names one thing. Text shows it as #12: write 12 in a
-// shell, where # starts a comment.
+//   board take 13                   board resolve 13
+// Groups, steps and tasks share one sequence of numbers, so 12 names one thing. Text shows it as #12: write
+// 12 in a shell, where # starts a comment.
 // A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done.
 //   board tasks                     every task here with its stage
 //   board task --from-session [--title t]      this session's work as a task in progress
-//   board pause P7K2 --reason "<the reason the person gives>"      board resume P7K2      (only a task in progress)
-//   board stage P7K2 <backlog|todo|progress|review|done>      board link P7K2 [--issue 12] [--pr 57]
+//   board pause 13 --reason "<the reason the person gives>"      board resume 13      (only a task in progress)
+//   board stage 13 <backlog|todo|progress|review|done>      board link 13 [--issue 12] [--pr 57] [--branch feat/x]
 //   board ops '<json list of operations>'
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
@@ -103,15 +103,6 @@ function placeName(item) {
   return { node: p.node, name: p.name }
 }
 
-function newPendingId(now, taken) {
-  let n = Math.floor(now / 7) % 1679616
-  let id
-  do id = 'P' + (n++ % 1679616).toString(36).padStart(4, '0')
-  while (taken.has(id))
-  taken.add(id)
-  return id
-}
-
 // Where the session that takes a task works: its repository, branch and starting commit, its base when
 // in a linked worktree, and the issue its branch names (issue-start's feat/123-name) unless one is linked.
 function whereTaken(item) {
@@ -195,12 +186,10 @@ export function runOps(root, sessionId, cwd, ops) {
       const before = loadBoard(db, sessionId)
       const record = sessionHere(before ? { ...before } : freshBoard(sessionId, cwd), sessionId, cwd)
       const tasks = listTasks(db)
-      const taken = new Set(tasks.map((it) => it.id))
       const result = applyOps(record, ops, now, {
         pending: pendingInScope(tasks, place.scope),
         mine: tasks.filter((it) => it.session?.id === sessionId),
         origin,
-        makeId: () => newPendingId(now, taken),
         nextId: () => nextId(db),
       })
       if (result.error) throw new Refused(result.error)
@@ -472,7 +461,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
         total: tasks.length,
         blocked: tasks.filter((t) => t.status === 'blocked').length,
         task: active ? { id: active.id, title: active.title, status: active.status, phase: active.phase ?? null } : null,
-        // The open task (P7K2) this session works on, or null: an agent with no task of its own.
+        // The id of the open task this session works on, or null: an agent with no task of its own.
         work: taskOf.get(s.sessionId) ?? null,
         updatedAt: Math.max(stored?.updatedAt ?? 0, s.updatedAt ?? 0),
       }
