@@ -99,6 +99,19 @@ test('a taken task waits in todo through its session\'s requests, and is in prog
   assert.equal(itemOf(w, a).stage, 'progress')
 })
 
+test('a task that starts on a command stays in todo through its steps until a prompt opens with that command', () => {
+  const w = world()
+  const a = deferNew(w, 'First')
+  board(w, ['ops', JSON.stringify([{ op: 'stage', id: a, stage: 'todo', startOn: '/aa:mode' }])])
+  const step = stepOf(board(w, ['take', a], { session: 's2' }).out)
+  board(w, ['start', step], { session: 's2' })
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit', prompt: '/aa:model nope' })
+  assert.equal(itemOf(w, a).stage, 'todo')
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit', prompt: '  /aa:mode let us build it' })
+  assert.equal(itemOf(w, a).stage, 'progress')
+  assert.equal(itemOf(w, a).startOn, undefined)
+})
+
 test('only a task in progress pauses, with a reason; resume clears it', () => {
   const w = world()
   const id = deferNew(w, 'Pausable')
@@ -574,7 +587,7 @@ test('a store of schema 1 numbers its tasks in the order they were made, and wha
   assert.deepEqual([s1.groups[0].taskId, s1.tasks[0].note], ['3', 'from pending #3'])
   assert.match(board(w, ['add', 'Next']).out, /added #5\n/)
   const db = openStore(w.store)
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3)
   const columns = (table) => db.prepare('SELECT name, type FROM pragma_table_info(?)').all(table).map((c) => c.name + ' ' + c.type)
   assert.ok(!columns('requests').includes('legacy_id TEXT') && !columns('steps').includes('legacy_id TEXT'))
   assert.ok(columns('tasks').includes('id INTEGER') && columns('task_events').includes('task_id INTEGER'))

@@ -60,7 +60,7 @@ export function formatBoard(b) {
 // ---------- tasks: one global list of work, from put off for later to merged ----------
 //   Item = { id: '1280', title, detail?, createdAt, origin: { sessionId, cwd, home?, name },
 //            stage?, stageAt?, doneAt?, session?: { id, cwd, at }, branch?, base?, baseSha?,
-//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at } }
+//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at }, startOn? }
 //   The origin is where the item was put off: the session to open for its context. `home` is the
 //   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
 //   An item keeps its id for its whole life, through its stages (TASK_STAGES; none stored = backlog):
@@ -70,6 +70,8 @@ export function formatBoard(b) {
 //   request is open. done: its pull request merged, its branch merged into its base, or set by hand.
 //   `branch`, `base` and `baseSha` are where the session worked when it took the item: its branch, the
 //   branch of the repository's main checkout when that is a linked worktree, and the commit it started from.
+//   `startOn` is a command (`/aa:mode`): the task waits in todo, whatever its session does, until a
+//   prompt of that session opens with it.
 
 export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
 // The stages of a task a session holds.
@@ -109,6 +111,7 @@ export function setStage(item, stage, now) {
   if (stage === 'done') item.doneAt = now
   else delete item.doneAt
   if (stage !== 'progress') delete item.pause
+  if (stage !== 'backlog' && stage !== 'todo') delete item.startOn
   if (stage === 'backlog') delete item.session
 }
 
@@ -116,7 +119,7 @@ export function setStage(item, stage, now) {
 export function advanceTaken(items, sessionId, now) {
   const moved = []
   for (const it of items) {
-    if (it.session?.id !== sessionId || stageOfItem(it) !== 'todo') continue
+    if (it.session?.id !== sessionId || stageOfItem(it) !== 'todo' || it.startOn) continue
     const next = { ...it }
     setStage(next, 'progress', now)
     moved.push(next)
@@ -343,7 +346,9 @@ export function applyOps(board, ops, now, ctx = {}) {
         lines.push('resumed #' + item.id)
       } else if (op.op === 'stage') {
         if (!TASK_STAGES.includes(op.stage)) return fail('stage must be one of ' + TASK_STAGES.join(', '))
+        if (op.startOn !== undefined && (typeof op.startOn !== 'string' || !op.startOn.startsWith('/'))) return fail('startOn must be a command such as /aa:mode')
         setStage(item, op.stage, now)
+        if (op.startOn && ['backlog', 'todo'].includes(op.stage)) item.startOn = op.startOn
         lines.push('#' + item.id + ' in ' + op.stage)
       } else if (op.op === 'link') {
         if (op.issue === undefined && op.pr === undefined && op.branch === undefined) return fail('link needs an issue, a pr or a branch')

@@ -294,6 +294,13 @@ function taskForBranch(root, db, sessionId, cwd) {
   runOps(root, sessionId, cwd, [plan.take ? { op: 'take', id: plan.take, auto: true } : { op: 'task', title: plan.create, auto: true }])
 }
 
+// A prompt that opens with the command a task of this session waits for starts that task.
+function startByCommand(root, db, sessionId, cwd, prompt) {
+  const command = String(prompt ?? '').trim().split(/\s+/)[0]
+  const waiting = listTasks(db, sessionId).filter((it) => it.startOn === command && stageOfItem(it) === 'todo')
+  if (waiting.length) runOps(root, sessionId, cwd, waiting.map((it) => ({ op: 'stage', id: it.id, stage: 'progress' })))
+}
+
 // The sync hooks (UserPromptSubmit, PreToolUse, Stop) that keep the board in step with the work.
 // Returns the hook's JSON answer, or null to let the call through.
 export function handleGate(root, input) {
@@ -304,6 +311,7 @@ export function handleGate(root, input) {
   const cwd = input.cwd || process.cwd()
   if (event === 'UserPromptSubmit') {
     taskForBranch(root, db, sessionId, cwd)
+    startByCommand(root, db, sessionId, cwd, input.prompt)
     const now = Date.now()
     withSession(db, sessionId, cwd, (session) => {
       session.turn = { at: now, calls: 0, planned: false }
