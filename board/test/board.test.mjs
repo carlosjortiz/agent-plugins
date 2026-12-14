@@ -229,6 +229,24 @@ test('a pull request opened after the branch was merged into its base links to t
   assert.deepEqual([item.stage, item.pr?.number, item.issue], ['review', 434, { number: 425 }])
 })
 
+test('a task with an open pull request stays in review when gh can\'t answer and its branch is merged into its base', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  const answer = fakeGh(w, [{ number: 257, state: 'OPEN', url: 'https://x/pull/257', closingIssuesReferences: [] }])
+  const tree = path.join(w.base, 'tree')
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'fix/tested-in-base', tree], { cwd: w.project })
+  const id = deferNew(w, 'Merged into its base while its pull request is open')
+  board(w, ['take', id, '--cwd', tree], { session: 's9' })
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd })
+  git(tree, 'commit', '-q', '--allow-empty', '-m', 'work')
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, id).stage, 'review')
+  git(w.project, 'merge', '-q', '--ff-only', 'fix/tested-in-base')
+  answer(null)
+  board(w, ['refresh-tasks'])
+  assert.deepEqual([itemOf(w, id).stage, itemOf(w, id).pr?.number], ['review', 257])
+})
+
 test('each stage change of a task adds one row to its history, with who made it', (t) => {
   t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
   const w = world()
