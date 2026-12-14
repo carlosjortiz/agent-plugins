@@ -30,7 +30,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board view --cwd <dir> [--terminal <id>]` | Prints the Tasks tab's data as JSON. |
 | `board agents --cwd <dir>...` | Prints the place's tasks (done ones for a week) and its open Claude sessions, each with the task it works on, as JSON (the anchor tab's board). Each task has `steps: { done, total }`, counted over every group that works for it. Starts `board refresh-tasks` in the background at most once a minute. |
 | `board serve [--port 47913]` | Answers `/view` and `/agents` over HTTP on 127.0.0.1 with what those commands print, and `/wait?since=<version>`, a long poll that ends when the board changes. See [The server](#the-server). |
-| `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. |
+| `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. Then it syncs the GitHub projects (below). |
 | `board session-delete <id> --cwd <dir>` | Deletes a closed Claude session's transcript and board. |
 
 Phases: `planning`, `researching`, `coding`, `testing`, `reviewing`, `documenting`, `waiting`.
@@ -48,7 +48,7 @@ Everything lives under `~/.agent-board/`, or under `$AGENT_BOARD_HOME` when it i
   - `requests`: the groups. Each one belongs to a session. `task_id` is the task it works for.
   - `steps`: each step's group, session, status, phase, detail, note, times, tool calls (`ops`), git numbers (`git`), and place on the board (`position`).
   - `tasks`: one row per task, from the moment it is put off: the session it came from, its stage, the session that took it with its repository, branch, base and starting commit, its issue, pull request and pause.
-  - `task_events`: each task's stage history, one row per change, with `task_id`, `at`, `from_stage` (null when the task was made), `to_stage`, and `by` (`cli`, `hook` or `refresh`; `migrate` on rows from the JSON store).
+  - `task_events`: each task's stage history, one row per change, with `task_id`, `at`, `from_stage` (null when the task was made), `to_stage`, and `by` (`cli`, `hook`, `refresh` or `sync`; `migrate` on rows from the JSON store).
   - `meta`: `next_id`, the next number of the id sequence.
 - `cache/`: titles read from Claude's transcripts, so each transcript is read once, and the time of the last `refresh-tasks`.
 
@@ -108,3 +108,13 @@ A linked worktree counts as its repository: an item put off there belongs to the
 ```bash
 node --test test/*.test.mjs
 ```
+
+## GitHub project sync
+
+A place whose `.wade/tasks.json` (the herdr workspace root's, then its folder's, key by key) has `project` and
+`sync: { field, stages: { backlog, todo, progress, review, done } }` keeps each task of an issue and that issue's
+project item in one column (`lib/sync.js`). Every `refresh-tasks` reads the whole project first: its open issues
+with no task come in as tasks in their column (not done ones), a status changed on GitHub moves the task, and a
+stage changed on the board moves the item. The side that changed since the last sync (`sync_status`) wins; when
+both did, the later change. A stage change of a task with an issue starts a refresh right away. Tasks with no
+issue stay on the board only.

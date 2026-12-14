@@ -41,6 +41,7 @@ import {
 import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { gateStop, gateTool } from './lib/gate.js'
+import { syncPlaces, syncProjects } from './lib/sync.js'
 import { DEFAULT_PORT, serve } from './lib/server.js'
 
 const KEEP_OPS = 40
@@ -194,11 +195,18 @@ export function runOps(root, sessionId, cwd, ops) {
       })
       if (result.error) throw new Refused(result.error)
       for (const it of result.items) saveTask(db, it, 'cli')
+      const moved = [...result.items]
       // A step started: the tasks this session took are under way.
       if (result.started.length) {
         const latest = new Map([...tasks, ...result.items].map((it) => [it.id, it]))
-        for (const it of advanceTaken([...latest.values()], sessionId, now)) saveTask(db, it, 'cli')
+        for (const it of advanceTaken([...latest.values()], sessionId, now)) {
+          saveTask(db, it, 'cli')
+          moved.push(it)
+        }
       }
+      // A task of an issue that changed column goes to its GitHub project now, not in a minute.
+      const stageBefore = new Map(tasks.map((it) => [it.id, stageOfItem(it)]))
+      if (moved.some((it) => it.issue && stageBefore.get(it.id) !== stageOfItem(it))) refreshSoon(root, [], { now: true })
       const board = result.board
       if (result.changed) {
         if (board.turn) board.turn = { ...board.turn, planned: true }
@@ -528,7 +536,7 @@ export function checkTask(item) {
 }
 
 // Bring every open task of a repository up to date with GitHub and git: asked outside the write lock,
-// written in a transaction of its own that reads the task again.
+// written in a transaction of its own that reads the task again. Then the synced GitHub projects.
 export function refreshTasks(root, now = Date.now()) {
   const db = openStore(root)
   for (const stored of listTasks(db)) {
@@ -544,15 +552,17 @@ export function refreshTasks(root, now = Date.now()) {
       saveTask(db, item, 'refresh')
     })
   }
+  syncProjects(db, gh, now)
 }
 
-// Start a refresh in the background when the last one is a minute old, so `board agents` answers at once.
-function refreshSoon(root, items) {
+// Start a refresh in the background when the last one is a minute old (or `now`), so `board agents`
+// answers at once.
+function refreshSoon(root, items, { now: right = false } = {}) {
   if (process.env.AGENT_BOARD_NO_REFRESH) return
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
-  if (now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
-  if (!items.some((it) => watched(it, now) && it.repo)) return
+  if (!right && now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
+  if (!right && !items.some((it) => watched(it, now) && it.repo) && !syncPlaces().length) return
   writeJson(stamp, { at: now })
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }
