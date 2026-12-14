@@ -19,14 +19,14 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board start 12 [--phase p]`, `board done 12 [--detail d]`, `board block 12 --note n`, `board fail 12 --note n` | Shortcuts for the usual status changes. |
 | `board remove 12`, `board list` | Removes a step. Prints the board. |
 | `board defer [12] [--title t] [--detail d]` | Puts work off for later: a step of this board (it leaves the board) or a new item. `detail` holds the context a later session needs. |
-| `board pending`, `board take P7K2`, `board resolve P7K2` | Lists the backlog in scope. `take` takes one item for this session: the item moves to todo, and a step for it joins the current group when that group has no step yet, else a new group named after the task. That group works for the task. `take` prints `took P7K2 as #1290`. `resolve` marks one item done. |
+| `board pending`, `board take 1289`, `board resolve 1289` | Lists the backlog in scope. `take` takes one item for this session: the item moves to todo, and a step for it joins the current group when that group has no step yet, else a new group named after the task. That group works for the task. `take` prints `took #1289 as #1290`. `resolve` marks one item done. |
 | `board tasks` | Lists every task in scope with its stage, issue, pull request and pause. |
 | `board task --from-session [--title t]` | Makes this session's work a task of its own, in progress: the current goal unless titled. The current group works for the task. |
-| `board pause P7K2 --reason "<why>"`, `board resume P7K2` | Pauses a task in progress, only when the person says so and why (it waits on someone else's decision, or on another task); the anchor shows the reason. resume clears it. An agent that stopped to wait for an answer is not a paused task. |
-| `board stage P7K2 <stage>`, `board link P7K2 [--issue 12] [--pr 57]` | Sets a task's stage by hand; links its issue or pull request. |
+| `board pause 1289 --reason "<why>"`, `board resume 1289` | Pauses a task in progress, only when the person says so and why (it waits on someone else's decision, or on another task); the anchor shows the reason. resume clears it. An agent that stopped to wait for an answer is not a paused task. |
+| `board stage 1289 <stage>`, `board link 1289 [--issue 12] [--pr 57] [--branch feat/x]` | Sets a task's stage by hand; links its issue, pull request or the branch it will be worked on. |
 | `board ops '<json>'` | Runs a list of operations in one call. One bad operation changes nothing. |
 | `board hook` | Reads a Claude Code hook event on stdin and records the live activity. |
-| `board gate` | The same as a sync hook. After each user message it refuses an edit, or a tool call past the third, until the board changes for that request. Then an edit or a shell command (other than `board`) waits for a step in progress. It refuses to end a turn while a step is in progress, and stops a planned turn once when its latest request still has steps waiting and none blocked. A failure lets everything through. |
+| `board gate` | The same as a sync hook. After each user message it refuses an edit, or a tool call past the third, until the board changes for that request. A session with no open task gets its branch's task first: it takes the one linked to the branch or to the issue the branch names (`feat/42-x`, `story/7`) while it waits (in backlog, or in todo with no session, as herdr's Create task button leaves it), or makes one for that issue; in todo until the session starts a step; never one another session works on, nor again one this session closed. Then an edit or a shell command (other than `board`) waits for a step in progress. It refuses to end a turn while a step is in progress, and stops a planned turn once when its latest request still has steps waiting and none blocked. A failure lets everything through. |
 | `board view --cwd <dir> [--terminal <id>]` | Prints the Tasks tab's data as JSON. |
 | `board agents --cwd <dir>...` | Prints the place's tasks (done ones for a week) and its open Claude sessions, each with the task it works on, as JSON (the anchor tab's board). Each task has `steps: { done, total }`, counted over every group that works for it. Starts `board refresh-tasks` in the background at most once a minute. |
 | `board serve [--port 47913]` | Answers `/view` and `/agents` over HTTP on 127.0.0.1 with what those commands print, and `/wait?since=<version>`, a long poll that ends when the board changes. See [The server](#the-server). |
@@ -37,7 +37,7 @@ Phases: `planning`, `researching`, `coding`, `testing`, `reviewing`, `documentin
 
 ## Ids
 
-Groups and steps take their ids from one sequence that every session shares, so a number names one thing: `1287` is a group or a step, never both. The JSON gives ids as digit strings (`"1287"`). Text shows them as `#1287`. Commands take `1287` or `#1287`. In a shell, `#` starts a comment, so write `1287` or quote `"#1287"`. An old id such as `TA1` gets an error. For a board imported from the JSON store, the error also gives the new number. Tasks keep their own ids: `P` and four base-36 characters, such as `P7K2`.
+Groups, steps and tasks take their ids from one sequence that every session shares, so a number names one thing: `1287` is a group, a step or a task, never two of them. The JSON gives ids as digit strings (`"1287"`). Text shows them as `#1287`. Commands take `1287` or `#1287`. In a shell, `#` starts a comment, so write `1287` or quote `"#1287"`. Anything else, such as `TA1`, gets an error.
 
 ## Files
 
@@ -48,19 +48,16 @@ Everything lives under `~/.agent-board/`, or under `$AGENT_BOARD_HOME` when it i
   - `requests`: the groups. Each one belongs to a session. `task_id` is the task it works for.
   - `steps`: each step's group, session, status, phase, detail, note, times, tool calls (`ops`), git numbers (`git`), and place on the board (`position`).
   - `tasks`: one row per task, from the moment it is put off: the session it came from, its stage, the session that took it with its repository, branch, base and starting commit, its issue, pull request and pause.
-  - `task_events`: each task's stage history, one row per change, with `task_id`, `at`, `from_stage` (null when the task was made), `to_stage`, and `by` (`cli`, `hook`, `refresh` or `migrate`).
+  - `task_events`: each task's stage history, one row per change, with `task_id`, `at`, `from_stage` (null when the task was made), `to_stage`, and `by` (`cli`, `hook` or `refresh`; `migrate` on rows from the JSON store).
   - `meta`: `next_id`, the next number of the id sequence.
-
-  `requests.legacy_id` and `steps.legacy_id` hold the id that an imported group or step had in the JSON store.
 - `cache/`: titles read from Claude's transcripts, so each transcript is read once, and the time of the last `refresh-tasks`.
-- `boards.migrated/` and `pending.migrated/`: the JSON store from before the database, kept as a backup.
 
 `board view` deletes a session untouched for 30 days, with its groups and steps, and a task done over 30 days ago.
 
 To read a task's stage history, run this from the `board` folder:
 
 ```bash
-node -e "import('./lib/store.js').then((s) => console.log(s.taskHistory(s.openStore(), 'P7K2')))"
+node -e "import('./lib/store.js').then((s) => console.log(s.taskHistory(s.openStore(), '1289')))"
 ```
 
 ## Writes and reads
@@ -69,7 +66,7 @@ Each write runs in a `BEGIN IMMEDIATE` transaction, so writers from many session
 
 The database uses SQLite's rollback journal, not WAL. A WAL reader changes `board.db-shm` on every read. The Tasks tab watches this folder while the server is down and reads it again on any change, so WAL would keep it reading. With the rollback journal, a read changes no file.
 
-The first process that opens a store with `boards/` or `pending/` imports them in the transaction that creates the tables. Groups and steps get new ids in the order the groups were made. A group whose step came from `take` works for that task. Then the process renames both folders with `.migrated`. A process that starts at the same time waits for that transaction and finds the import done.
+The first process that opens the store creates the tables, or brings a store of schema 1 to schema 2, in one transaction that also sets the schema version. A process that starts at the same time waits for that transaction and finds the work done. Schema 2 gives each task of schema 1 (an id such as `P7K2`) the next number of the sequence, in the order the tasks were made, and the requests, stage history and step notes (`from pending #1289`) that name it follow. It also drops the ids that groups and steps had in the JSON store before the database.
 
 ## The server
 
@@ -82,8 +79,8 @@ The herdr mods start it in herdr-core as the terminal `board-server` (`hc run --
 ## A task's life
 
 ```
-defer ─▶ backlog ─take─▶ todo ─request or step─▶ progress ─PR open─▶ review ─PR merged─▶ done
-                                                   │ pause --reason / resume        (or the worktree branch merged into its base)
+defer ─▶ backlog ─take─▶ todo ─step started─▶ progress ─PR open─▶ review ─PR merged─▶ done
+            issue branch ─gate─┘                │ pause --reason / resume        (or the worktree branch merged into its base)
 ```
 
 Each stage change adds a row to `task_events`. The Tasks tab's To do box shows the backlog. The anchor tab shows every stage, and above it the open agents that work on no task.

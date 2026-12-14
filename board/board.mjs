@@ -9,14 +9,14 @@
 //   board block 12 --note "<what decision or thing it waits for>"      board fail 12 --note "<why it failed>"
 //   board remove 12                 board list                      board pending
 //   board defer [12] [--title t] [--detail "<context for a later session>"]
-//   board take P7K2                 board resolve P7K2
-// Groups and steps share one sequence of numbers, so 12 names one thing. Text shows it as #12: write 12 in a
-// shell, where # starts a comment.
+//   board take 13                   board resolve 13
+// Groups, steps and tasks share one sequence of numbers, so 12 names one thing. Text shows it as #12: write
+// 12 in a shell, where # starts a comment.
 // A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done.
 //   board tasks                     every task here with its stage
 //   board task --from-session [--title t]      this session's work as a task in progress
-//   board pause P7K2 --reason "<the reason the person gives>"      board resume P7K2      (only a task in progress)
-//   board stage P7K2 <backlog|todo|progress|review|done>      board link P7K2 [--issue 12] [--pr 57]
+//   board pause 13 --reason "<the reason the person gives>"      board resume 13      (only a task in progress)
+//   board stage 13 <backlog|todo|progress|review|done>      board link 13 [--issue 12] [--pr 57] [--branch feat/x]
 //   board ops '<json list of operations>'
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
@@ -32,7 +32,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normPath, pendingInScope, sessionName,
-  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
+  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, autoTask, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
 } from './lib/model.js'
 import {
   activeStep, cacheFile, deleteBoard, listSessions, listTasks, loadBoard, loadSession, loadStep, loadTask, nextId,
@@ -101,15 +101,6 @@ export function placeOf(dir) {
 function placeName(item) {
   const p = placeOf(item.origin.home ?? item.origin.cwd)
   return { node: p.node, name: p.name }
-}
-
-function newPendingId(now, taken) {
-  let n = Math.floor(now / 7) % 1679616
-  let id
-  do id = 'P' + (n++ % 1679616).toString(36).padStart(4, '0')
-  while (taken.has(id))
-  taken.add(id)
-  return id
 }
 
 // Where the session that takes a task works: its repository, branch and starting commit, its base when
@@ -195,12 +186,10 @@ export function runOps(root, sessionId, cwd, ops) {
       const before = loadBoard(db, sessionId)
       const record = sessionHere(before ? { ...before } : freshBoard(sessionId, cwd), sessionId, cwd)
       const tasks = listTasks(db)
-      const taken = new Set(tasks.map((it) => it.id))
       const result = applyOps(record, ops, now, {
         pending: pendingInScope(tasks, place.scope),
         mine: tasks.filter((it) => it.session?.id === sessionId),
         origin,
-        makeId: () => newPendingId(now, taken),
         nextId: () => nextId(db),
       })
       if (result.error) throw new Refused(result.error)
@@ -295,6 +284,16 @@ export function handleHook(root, input) {
   }
 }
 
+// A session on an issue's branch works for that issue's task, whatever started it: it takes the item
+// put off for the issue, or makes the task. Before the turn opens, so the request still needs its plan.
+function taskForBranch(root, db, sessionId, cwd) {
+  const held = listTasks(db, sessionId).some((it) => OPEN_STAGES.includes(stageOfItem(it)))
+  const at = held ? null : branchInfo(cwd)
+  const plan = at?.branch && autoTask({ sessionId, branch: at.branch, repo: at.repo, items: listTasks(db) })
+  if (!plan) return
+  runOps(root, sessionId, cwd, [plan.take ? { op: 'take', id: plan.take, auto: true } : { op: 'task', title: plan.create, auto: true }])
+}
+
 // The sync hooks (UserPromptSubmit, PreToolUse, Stop) that keep the board in step with the work.
 // Returns the hook's JSON answer, or null to let the call through.
 export function handleGate(root, input) {
@@ -304,11 +303,10 @@ export function handleGate(root, input) {
   const event = input.hook_event_name
   const cwd = input.cwd || process.cwd()
   if (event === 'UserPromptSubmit') {
+    taskForBranch(root, db, sessionId, cwd)
     const now = Date.now()
     withSession(db, sessionId, cwd, (session) => {
       session.turn = { at: now, calls: 0, planned: false }
-      // The session got a request: the tasks it took are under way.
-      for (const it of advanceTaken(listTasks(db, sessionId), sessionId, now)) saveTask(db, it, 'hook')
     })
     return null
   }
@@ -406,14 +404,16 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
   const inside = (dir) => all || roots.some((r) => isUnder(homeOf(dir), r))
   const byId = new Map(world.sessions.map((r) => [r.sessionId, r]))
   const open = world.running.filter((s) => s.cwd && s.entrypoint !== 'sdk-cli' && inside(s.cwd))
-  const names = new Map()
-  for (const dir of new Set(open.map((s) => s.cwd))) {
-    if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
-    for (const s of world.names.get(dir)) names.set(s.id, s.name)
-  }
   const now = Date.now()
   const live = new Set(world.running.map((s) => s.sessionId))
   const tasks = (all ? [...world.items].sort((a, b) => b.createdAt - a.createdAt) : pendingInScope(world.items, roots)).filter((it) => !(stageOfItem(it) === 'done' && now - (it.doneAt ?? 0) > SHOW_DONE))
+  // The names of the open sessions, and of the closed ones an open task still waits on (its card resumes them).
+  const waiting = tasks.filter((it) => it.session?.cwd && !live.has(it.session.id) && OPEN_STAGES.includes(stageOfItem(it))).map((it) => it.session.cwd)
+  const names = new Map()
+  for (const dir of new Set([...open.map((s) => s.cwd), ...waiting])) {
+    if (!world.names.has(dir)) world.names.set(dir, sessionsHere(dir, { records: [...byId.values()], cache: cacheFile(root, 'titles-' + normPath(dir).replace(/[^a-z0-9]/g, '-')) }))
+    for (const s of world.names.get(dir)) names.set(s.id, s.name)
+  }
   // The open task each session works on: the one it moved last.
   const taskOf = new Map()
   for (const it of [...tasks].sort((a, b) => (a.stageAt ?? 0) - (b.stageAt ?? 0))) if (it.session && OPEN_STAGES.includes(stageOfItem(it))) taskOf.set(it.session.id, it.id)
@@ -437,7 +437,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       pr: it.pr ? { ...it.pr, url: it.pr.url ?? (it.web ? it.web + '/pull/' + it.pr.number : null) } : null,
       branch: it.branch ?? null,
       merged: stageOfItem(it) === 'done' && !it.pr && Boolean(it.base) ? it.base : null,
-      session: it.session ? { id: it.session.id, cwd: it.session.cwd, open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
+      session: it.session ? { id: it.session.id, cwd: it.session.cwd, name: names.get(it.session.id) ?? sessionName(null, null, byId.get(it.session.id), it.session.id), open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
       // The steps of every request that works for it, in any session.
       steps: world.steps.get(it.id) ?? { done: 0, total: 0 },
     })),
@@ -461,7 +461,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
         total: tasks.length,
         blocked: tasks.filter((t) => t.status === 'blocked').length,
         task: active ? { id: active.id, title: active.title, status: active.status, phase: active.phase ?? null } : null,
-        // The open task (P7K2) this session works on, or null: an agent with no task of its own.
+        // The id of the open task this session works on, or null: an agent with no task of its own.
         work: taskOf.get(s.sessionId) ?? null,
         updatedAt: Math.max(stored?.updatedAt ?? 0, s.updatedAt ?? 0),
       }
@@ -481,6 +481,15 @@ function agentsOf(root, cwds) {
 // ---------- tasks and GitHub ----------
 
 const REFRESH_EVERY = 60 * 1000
+const PR_AFTER_MERGE = 14 * 24 * 60 * 60 * 1000
+
+// Open tasks, and those a merge into their base put in done without a pull request: a branch merged
+// into its base for testing may still get its pull request, which then decides the stage.
+function watched(item, now) {
+  const stage = stageOfItem(item)
+  if (OPEN_STAGES.includes(stage)) return true
+  return stage === 'done' && !item.pr && Boolean(item.branch) && now - (item.doneAt ?? 0) < PR_AFTER_MERGE
+}
 
 // gh, or the command AGENT_BOARD_GH names as a JSON list (tests use a fake). null when it can't run.
 function gh(args, cwd) {
@@ -505,7 +514,7 @@ export function checkTask(item) {
     if (closes && !item.issue) out.issue = { number: closes }
     if (pr.state === 'MERGED') out.stage = 'done'
     else if (pr.state === 'OPEN' && stageOfItem(item) !== 'review') out.stage = 'review'
-  } else if (item.base && item.baseSha && mergedInto(item.repo, item.branch, item.base, item.baseSha)) out.stage = 'done'
+  } else if (stageOfItem(item) !== 'done' && item.base && item.baseSha && mergedInto(item.repo, item.branch, item.base, item.baseSha)) out.stage = 'done'
   return out
 }
 
@@ -514,12 +523,12 @@ export function checkTask(item) {
 export function refreshTasks(root, now = Date.now()) {
   const db = openStore(root)
   for (const stored of listTasks(db)) {
-    if (!OPEN_STAGES.includes(stageOfItem(stored)) || !stored.repo) continue
+    if (!watched(stored, now) || !stored.repo) continue
     const found = checkTask(stored)
     if (!Object.keys(found).length) continue
     writing(db, () => {
       const item = loadTask(db, stored.id)
-      if (!item || !OPEN_STAGES.includes(stageOfItem(item))) return
+      if (!item || !watched(item, now)) return
       if (found.pr && JSON.stringify(found.pr) !== JSON.stringify(item.pr)) item.pr = found.pr
       if (found.issue && !item.issue) item.issue = found.issue
       if (found.stage) setStage(item, found.stage, now)
@@ -534,7 +543,7 @@ function refreshSoon(root, items) {
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
   if (now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
-  if (!items.some((it) => OPEN_STAGES.includes(stageOfItem(it)) && it.repo)) return
+  if (!items.some((it) => watched(it, now) && it.repo)) return
   writeJson(stamp, { at: now })
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }
@@ -567,7 +576,7 @@ function opsFor(command, positional, flags) {
     case 'pause': return [{ op: 'pause', id: first, reason: typeof flags.reason === 'string' ? flags.reason : positional.slice(1).join(' ') }]
     case 'resume': return [{ op: 'resume', id: first }]
     case 'stage': return [{ op: 'stage', id: first, stage: positional[1] }]
-    case 'link': return [{ op: 'link', id: first, ...(typeof flags.issue === 'string' ? { issue: flags.issue } : {}), ...(typeof flags.pr === 'string' ? { pr: flags.pr } : {}) }]
+    case 'link': return [{ op: 'link', id: first, ...(typeof flags.issue === 'string' ? { issue: flags.issue } : {}), ...(typeof flags.pr === 'string' ? { pr: flags.pr } : {}), ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}) }]
     case 'task': return flags['from-session'] ? [{ op: 'task', ...(typeof flags.title === 'string' ? { title: flags.title } : {}) }] : null
     case 'ops': return JSON.parse(first ?? '[]')
     default: return null

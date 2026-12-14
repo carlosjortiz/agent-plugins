@@ -6,7 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { loadBoard, loadSession, loadTask, openStore, saveTask, taskHistory, writing } from '../lib/store.js'
+import { DatabaseSync } from 'node:sqlite'
+import { listTasks, loadBoard, loadSession, loadTask, openStore, saveTask, taskHistory, writing } from '../lib/store.js'
 
 const CLI = fileURLToPath(new URL('../board.mjs', import.meta.url))
 
@@ -72,32 +73,30 @@ test('a bad command changes nothing and exits with 1', () => {
 test('defer moves a task to the pending store, and another session takes it', () => {
   const w = world()
   const step = stepOf(board(w, ['add', 'Fix the timeout', '--detail', 'Slow networks.']).out)
-  const id = new RegExp('deferred #' + step + ' as (P\\w{4})').exec(board(w, ['defer', step, '--detail', 'Throttle to 3G.']).out)[1]
+  const id = new RegExp('deferred #' + step + ' as #(\\d+)').exec(board(w, ['defer', step, '--detail', 'Throttle to 3G.']).out)[1]
   const item = itemOf(w, id)
   assert.equal(item.detail, 'Throttle to 3G.')
   assert.equal(item.origin.sessionId, 's1')
-  assert.match(board(w, ['pending'], { session: 's2' }).out, new RegExp(id + ' Fix the timeout'))
-  assert.match(board(w, ['take', id], { session: 's2' }).out, new RegExp('took ' + id + ' as #4\\n'))
+  assert.match(board(w, ['pending'], { session: 's2' }).out, new RegExp('#' + id + ' Fix the timeout'))
+  assert.match(board(w, ['take', id], { session: 's2' }).out, new RegExp('took #' + id + ' as #5\\n'))
   const taken = itemOf(w, id)
   assert.equal(taken.stage, 'todo')
   assert.equal(taken.session.id, 's2')
   assert.equal(taken.baseSha.length, 40)
-  assert.doesNotMatch(board(w, ['pending'], { session: 's2' }).out, new RegExp(id))
+  assert.doesNotMatch(board(w, ['pending'], { session: 's2' }).out, new RegExp('#' + id + ' '))
 })
 
-const deferNew = (w, title) => /as (P\w{4})/.exec(board(w, ['defer', '--title', title]).out)[1]
+const deferNew = (w, title) => /as #(\d+)/.exec(board(w, ['defer', '--title', title]).out)[1]
 const gate = (w, session, event) => board(w, ['gate'], { input: JSON.stringify({ session_id: session, cwd: w.project, ...event }) })
 
-test('a taken task is in progress once its session gets a request, or starts a step', () => {
+test('a taken task waits in todo through its session\'s requests, and is in progress once a step starts', () => {
   const w = world()
   const a = deferNew(w, 'First')
-  const b = deferNew(w, 'Second')
-  board(w, ['take', a], { session: 's2' })
+  const step = stepOf(board(w, ['take', a], { session: 's2' }).out)
   gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  assert.equal(itemOf(w, a).stage, 'todo')
+  board(w, ['start', step], { session: 's2' })
   assert.equal(itemOf(w, a).stage, 'progress')
-  const step = stepOf(board(w, ['take', b], { session: 's3' }).out)
-  board(w, ['start', step], { session: 's3' })
-  assert.equal(itemOf(w, b).stage, 'progress')
 })
 
 test('only a task in progress pauses, with a reason; resume clears it', () => {
@@ -108,7 +107,7 @@ test('only a task in progress pauses, with a reason; resume clears it', () => {
   assert.match(board(w, ['pause', id]).out, /pause needs a reason/)
   board(w, ['pause', id, '--reason', 'Waiting for #17'])
   assert.deepEqual(itemOf(w, id).pause.reason, 'Waiting for #17')
-  assert.match(board(w, ['tasks']).out, new RegExp(id + ' \\[progress\\] Pausable \\(paused: Waiting for #17\\)'))
+  assert.match(board(w, ['tasks']).out, new RegExp('#' + id + ' \\[progress\\] Pausable \\(paused: Waiting for #17\\)'))
   board(w, ['resume', id])
   assert.equal(itemOf(w, id).pause, undefined)
   board(w, ['pause', id, '--reason', 'again'])
@@ -132,7 +131,7 @@ test('task --from-session makes the current goal a task in progress of this sess
   const w = world()
   assert.match(board(w, ['task', '--from-session']).out, /task needs a title/)
   board(w, ['goal', 'Rework the anchor'])
-  const id = /task (P\w{4}) in progress/.exec(board(w, ['task', '--from-session']).out)[1]
+  const id = /task #(\d+) in progress/.exec(board(w, ['task', '--from-session']).out)[1]
   const item = itemOf(w, id)
   assert.deepEqual([item.title, item.stage, item.session.id], ['Rework the anchor', 'progress', 's1'])
   board(w, ['add', 'Draw the cards', '--status', 'done'])
@@ -211,13 +210,32 @@ test('a worktree branch merged into its base without a pull request puts its tas
   assert.equal(itemOf(w, id).stage, 'done')
 })
 
+test('a pull request opened after the branch was merged into its base links to the task and puts it back in review', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  const answer = fakeGh(w, [])
+  const tree = path.join(w.base, 'tree')
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'feat/merged-first', tree], { cwd: w.project })
+  const id = deferNew(w, 'Merged into its base for testing')
+  board(w, ['take', id, '--cwd', tree], { session: 's9' })
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd })
+  git(tree, 'commit', '-q', '--allow-empty', '-m', 'work')
+  git(w.project, 'merge', '-q', '--ff-only', 'feat/merged-first')
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, id).stage, 'done')
+  answer([{ number: 434, state: 'OPEN', url: 'https://x/pull/434', closingIssuesReferences: [{ number: 425 }] }])
+  board(w, ['refresh-tasks'])
+  const item = itemOf(w, id)
+  assert.deepEqual([item.stage, item.pr?.number, item.issue], ['review', 434, { number: 425 }])
+})
+
 test('each stage change of a task adds one row to its history, with who made it', (t) => {
   t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
   const w = world()
   execFileSync('git', ['checkout', '-q', '-b', 'feat/history'], { cwd: w.project })
   const id = deferNew(w, 'Tracked')
-  board(w, ['take', id], { session: 's2' })
-  gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  const step = stepOf(board(w, ['take', id], { session: 's2' }).out)
+  board(w, ['start', step], { session: 's2' })
   board(w, ['take', id], { session: 's2' })
   const answer = fakeGh(w, [{ number: 8, state: 'OPEN', url: 'https://x/pull/8', closingIssuesReferences: [] }])
   board(w, ['refresh-tasks'])
@@ -226,7 +244,7 @@ test('each stage change of a task adds one row to its history, with who made it'
   board(w, ['refresh-tasks'])
   const history = taskHistory(openStore(w.store), id)
   assert.deepEqual(history.map((e) => [e.from, e.to, e.by]), [
-    [null, 'backlog', 'cli'], ['backlog', 'todo', 'cli'], ['todo', 'progress', 'hook'], ['progress', 'review', 'refresh'], ['review', 'done', 'refresh'],
+    [null, 'backlog', 'cli'], ['backlog', 'todo', 'cli'], ['todo', 'progress', 'cli'], ['progress', 'review', 'refresh'], ['review', 'done', 'refresh'],
   ], 'a refused take and a refresh that finds nothing new add no row')
   assert.ok(history.every((e, i) => e.at >= (history[i - 1]?.at ?? 0)))
   assert.equal(history.at(-1).at, itemOf(w, id).doneAt)
@@ -252,6 +270,102 @@ test('a task taken on an issue-start branch links that issue', () => {
   board(w, ['take', id])
   const item = itemOf(w, id)
   assert.deepEqual([item.branch, item.issue], ['feat/42-stage-icons', { number: 42 }])
+})
+
+test('a branch names an issue only after a type prefix: feat/42-x, story/7', async () => {
+  const { issueFromBranch } = await import('../lib/model.js')
+  const cases = { 'feat/42-x': 42, 'fix/3-y': 3, 'refactor/9-z': 9, 'chore/5-w': 5, 'story/7': 7, 'story/7-x': 7, 'release/2024-12': null, 'main': null, 'feat/no-number': null }
+  for (const [branch, issue] of Object.entries(cases)) assert.equal(issueFromBranch(branch), issue, branch)
+})
+
+const tasksOf = (w) => listTasks(openStore(w.store))
+const prompt = (w, session = 's1') => gate(w, session, { hook_event_name: 'UserPromptSubmit', prompt: 'go' })
+
+test('a session on an issue branch with no task makes one in todo, linked, with no step and the turn unplanned', () => {
+  const w = world()
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
+  prompt(w)
+  const [item] = tasksOf(w)
+  assert.deepEqual([item.stage, item.session.id, item.issue, item.branch, item.title], ['todo', 's1', { number: 42 }, 'feat/42-stage-icons', '#42 stage icons'])
+  assert.deepEqual(boardOf(w).tasks, [], 'no step to remove by hand')
+  const edit = gate(w, 's1', { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {} }).out
+  assert.equal(JSON.parse(edit).hookSpecificOutput.permissionDecision, 'deny', 'the request still needs its own plan')
+  board(w, ['goal', 'Draw the icons'])
+  assert.equal(boardOf(w).groups.at(-1).taskId, item.id, 'the plan works for the task')
+  prompt(w)
+  assert.equal(itemOf(w, item.id).stage, 'todo', 'a request alone is not work on it')
+  board(w, ['add', 'Draw them', '--status', 'in_progress'])
+  assert.equal(itemOf(w, item.id).stage, 'progress', 'its first step started')
+})
+
+test('a session on an issue branch takes the task put off for that issue instead of making another', () => {
+  const w = world()
+  const id = deferNew(w, 'Stage icons')
+  board(w, ['link', id, '--issue', '42'])
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
+  prompt(w, 's2')
+  assert.equal(tasksOf(w).length, 1)
+  const item = itemOf(w, id)
+  assert.deepEqual([item.stage, item.session.id, item.branch], ['todo', 's2', 'feat/42-stage-icons'])
+  assert.deepEqual(boardOf(w, 's2').tasks, [], 'no step to remove by hand')
+})
+
+test('a second session on the branch of a task under way, or one that closed its task, gets no new task', () => {
+  const w = world()
+  execFileSync('git', ['checkout', '-q', '-b', 'story/7'], { cwd: w.project })
+  prompt(w, 's1')
+  const [item] = tasksOf(w)
+  assert.deepEqual([item.issue, item.stage], [{ number: 7 }, 'todo'])
+  prompt(w, 's2')
+  assert.equal(tasksOf(w).length, 1, 'the verifying session does not duplicate it')
+  board(w, ['stage', item.id, 'done'])
+  prompt(w, 's1')
+  assert.deepEqual(tasksOf(w).map((it) => it.stage), ['done'], 'a task closed on purpose stays closed')
+})
+
+// What herdr's Create task button leaves: a task with no session, linked to its branch, in todo.
+const planned = (w, title, link) => {
+  const id = /as #(\d+)/.exec(board(w, ['defer', '--title', title], { session: 'herdr' }).out)[1]
+  board(w, ['ops', JSON.stringify([{ op: 'link', id, ...link }, { op: 'stage', id, stage: 'todo' }])], { session: 'herdr' })
+  return id
+}
+
+test('a session on the branch of a task planned with no issue takes it', () => {
+  const w = world()
+  const id = planned(w, 'Refactor tabs', { branch: 'feat/refactor-tabs' })
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/refactor-tabs'], { cwd: w.project })
+  prompt(w, 's2')
+  assert.equal(tasksOf(w).length, 1)
+  const item = itemOf(w, id)
+  assert.deepEqual([item.stage, item.session.id, item.branch, item.issue], ['todo', 's2', 'feat/refactor-tabs', undefined])
+  assert.deepEqual(boardOf(w, 's2').tasks, [], 'no step to remove by hand')
+})
+
+test('a session on an issue branch takes the task planned for it in todo, once', () => {
+  const w = world()
+  const id = planned(w, 'Stage icons', { issue: '42', branch: 'feat/42-stage-icons' })
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
+  prompt(w, 's2')
+  prompt(w, 's3')
+  assert.equal(tasksOf(w).length, 1)
+  assert.deepEqual([itemOf(w, id).session.id, itemOf(w, id).issue], ['s2', { number: 42 }])
+})
+
+test('link refuses an empty branch', () => {
+  const w = world()
+  const id = deferNew(w, 'X')
+  const r = board(w, ['link', id, '--branch', ' '])
+  assert.equal(r.code, 1)
+  assert.match(r.out, /branch must be a branch name/)
+})
+
+test('a session on a branch that names no issue gets no task', () => {
+  const w = world()
+  for (const branch of ['release/2024-12', 'feat/no-number']) {
+    execFileSync('git', ['checkout', '-q', '-b', branch], { cwd: w.project })
+    prompt(w)
+  }
+  assert.deepEqual(tasksOf(w), [])
 })
 
 test('a finished task records the git changes made while it ran', () => {
@@ -369,75 +483,95 @@ test('a new goal opens a new group once the current one has tasks, and --same re
   assert.match(board(w, ['add', 'x', '--group', '99']).out, /no group #99/)
 })
 
-// A JSON store as the CLI left it before the database: boards in every shape it saved, and tasks.
-function jsonStore(w) {
+// A store as schema 1 left it: tasks named P and four base-36 characters, and the ids that groups and
+// steps had in the JSON store before it.
+const SCHEMA_1 = `
+CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY, agent TEXT, terminal TEXT, cwd TEXT, transcript TEXT,
+  activity TEXT, turn TEXT, updated_at INTEGER NOT NULL
+);
+CREATE TABLE tasks (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, detail TEXT,
+  stage TEXT NOT NULL, stage_at INTEGER, done_at INTEGER, created_at INTEGER NOT NULL,
+  origin_session TEXT, origin_cwd TEXT NOT NULL, origin_home TEXT, origin_name TEXT,
+  session_id TEXT, session_cwd TEXT, session_at INTEGER,
+  repo TEXT, branch TEXT, base TEXT, base_sha TEXT, web TEXT,
+  issue INTEGER, pr_number INTEGER, pr_url TEXT, pr_state TEXT, pause_reason TEXT, pause_at INTEGER
+);
+CREATE INDEX tasks_session ON tasks (session_id);
+CREATE TABLE task_events (
+  task_id TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+  at INTEGER NOT NULL, from_stage TEXT, to_stage TEXT NOT NULL, by TEXT NOT NULL
+);
+CREATE INDEX task_events_task ON task_events (task_id, at);
+CREATE TABLE requests (
+  id INTEGER PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+  goal TEXT NOT NULL, created_at INTEGER NOT NULL,
+  task_id TEXT REFERENCES tasks (id) ON DELETE SET NULL, legacy_id TEXT
+);
+CREATE INDEX requests_session ON requests (session_id);
+CREATE INDEX requests_task ON requests (task_id);
+CREATE TABLE steps (
+  id INTEGER PRIMARY KEY,
+  request_id INTEGER NOT NULL REFERENCES requests (id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+  title TEXT NOT NULL, status TEXT NOT NULL, phase TEXT, detail TEXT, note TEXT,
+  started_at INTEGER, ended_at INTEGER, ops TEXT NOT NULL, git TEXT, position INTEGER NOT NULL, legacy_id TEXT
+);
+CREATE INDEX steps_session ON steps (session_id, position);
+CREATE INDEX steps_request ON steps (request_id);
+INSERT INTO meta (key, value) VALUES ('next_id', 3);
+PRAGMA user_version = 1;
+`
+
+// Two tasks, the older one with the later id, taken by s1, whose request #1 works for it with step #2.
+function storeOfSchema1(w) {
   const now = Date.now()
-  const put = (folder, name, value) => {
-    fs.mkdirSync(path.join(w.store, folder), { recursive: true })
-    fs.writeFileSync(path.join(w.store, folder, name + '.json'), typeof value === 'string' ? value : JSON.stringify(value))
-  }
-  const steps = (...list) => list.map(([id, group, status, extra]) => ({ id, group, title: 'Step ' + id, status, ...extra }))
-  // Numbered groups and steps (G1, T7), from before letter ids.
-  put('boards', 'older', { sessionId: 'older', cwd: w.project, goal: 'Second', nextId: 5, nextGroup: 3, updatedAt: now - 3000,
-    groups: [{ id: 'G1', goal: 'First', createdAt: 1 }, { id: 'G2', goal: 'Second', createdAt: 2 }],
-    tasks: steps(['T1', 'G1', 'done'], ['T3', 'G2', 'in_progress'], ['T4', 'G2', 'pending']) })
-  // No groups at all: one goal and its steps.
-  put('boards', 'old', { sessionId: 'old', cwd: w.project, goal: 'Old goal', updatedAt: now - 1000,
-    tasks: [{ id: 'T1', title: 'A', status: 'done' }, { id: 'T2', title: 'B', status: 'pending' }] })
-  // Letter ids, a step added to an earlier group, and one that came from a task.
-  put('boards', 's1', { sessionId: 's1', cwd: w.project, terminal: 't1', agent: 'claude-code', updatedAt: now, turn: { at: now, calls: 0, planned: true },
-    groups: [{ id: 'TA', goal: 'First', createdAt: now - 500, nextTask: 3 }, { id: 'TB', goal: 'Second', createdAt: now - 100, nextTask: 2 }],
-    tasks: steps(['TA1', 'TA', 'done', { ops: [{ label: 'editing x.js', at: now - 400 }] }], ['TB1', 'TB', 'in_progress', { phase: 'coding', note: 'from pending P0001', startedAt: now - 50 }], ['TA2', 'TA', 'pending']) })
-  const origin = { sessionId: 'old', cwd: w.project, home: w.project, name: 'Old' }
-  put('pending', 'P0001', { id: 'P0001', title: 'Taken task', createdAt: now - 2000, origin, stage: 'progress', stageAt: now - 60, session: { id: 's1', cwd: w.project, at: now - 70 }, issue: { number: 4 } })
-  put('pending', 'P0002', { id: 'P0002', title: 'Put off', createdAt: now - 1500, origin })
-  put('pending', 'broken', 'not json')
-  return now
+  fs.mkdirSync(w.store, { recursive: true })
+  const db = new DatabaseSync(path.join(w.store, 'board.db'))
+  db.exec(SCHEMA_1)
+  const task = db.prepare('INSERT INTO tasks (id, title, stage, stage_at, created_at, origin_session, origin_cwd, origin_name, session_id, session_cwd, session_at, issue) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  task.run('P0zz9', 'Taken task', 'progress', now - 60, now - 2000, 'old', w.project, 'Old', 's1', w.project, now - 70, 4)
+  task.run('P0001', 'Put off', 'backlog', now - 1500, now - 1500, 'old', w.project, 'Old', null, null, null, null)
+  const event = db.prepare('INSERT INTO task_events (task_id, at, from_stage, to_stage, by) VALUES (?, ?, ?, ?, ?)')
+  event.run('P0zz9', now - 2000, null, 'backlog', 'cli')
+  event.run('P0zz9', now - 60, 'backlog', 'progress', 'cli')
+  event.run('P0001', now - 1500, null, 'backlog', 'cli')
+  db.prepare("INSERT INTO sessions (id, agent, terminal, cwd, updated_at) VALUES ('s1', 'claude-code', 't1', ?, ?)").run(w.project, now)
+  db.prepare("INSERT INTO requests (id, session_id, goal, created_at, task_id, legacy_id) VALUES (1, 's1', 'Taken task', ?, 'P0zz9', 'TA')").run(now - 100)
+  db.prepare("INSERT INTO steps (id, request_id, session_id, title, status, note, ops, position, legacy_id) VALUES (2, 1, 's1', 'Taken task', 'in_progress', 'from pending P0zz9', '[]', 0, 'TA1')").run()
+  db.close()
 }
 
-test('the first command imports the JSON store once, in time order, and keeps it as a backup', () => {
+test('a store of schema 1 numbers its tasks in the order they were made, and what names them follows', () => {
   const w = world()
-  const now = jsonStore(w)
-  // Groups get ids by when they were made, each followed by its steps: older G1 #1 (T1 #2), G2 #3 (T3 #4,
-  // T4 #5); old's one group #6 (#7, #8); s1 TA #9 (TA1 #10, TA2 #11), TB #12 (TB1 #13).
-  assert.match(board(w, ['list']).out, /#9 First — 1\/2 done\n#12 Goal: Second\n#13 ◉ Step TB1 \[coding\]/)
+  storeOfSchema1(w)
+  assert.match(board(w, ['tasks']).out, /^#3 \[progress\] Taken task #4\n#4 \[backlog\] Put off\n/)
+  const [taken, putOff] = [itemOf(w, '3'), itemOf(w, '4')]
+  assert.deepEqual([taken.id, taken.stage, taken.session.id, taken.issue, putOff.stage], ['3', 'progress', 's1', { number: 4 }, 'backlog'])
+  assert.deepEqual(taskHistory(openStore(w.store), '3').map((e) => e.to), ['backlog', 'progress'])
   const s1 = boardOf(w, 's1')
-  assert.deepEqual(s1.tasks.map((t) => [t.id, t.group, t.legacyId, t.status]), [['10', '9', 'TA1', 'done'], ['13', '12', 'TB1', 'in_progress'], ['11', '9', 'TA2', 'pending']])
-  assert.deepEqual(s1.tasks[0].ops, [{ label: 'editing x.js', at: now - 400 }])
-  assert.deepEqual([s1.groups[1].taskId, s1.groups[0].taskId, s1.terminal, s1.turn.planned], ['P0001', undefined, 't1', true])
-  const old = boardOf(w, 'old')
-  assert.deepEqual(old.groups.map((g) => [g.id, g.goal, g.legacyId]), [['6', 'Old goal', 'TA']])
-  assert.deepEqual(old.tasks.map((t) => [t.id, t.title, t.status]), [['7', 'A', 'done'], ['8', 'B', 'pending']])
-  assert.deepEqual(boardOf(w, 'older').tasks.map((t) => t.id + ' ' + t.legacyId), ['2 T1', '4 T3', '5 T4'])
-  const [taken, putOff] = [itemOf(w, 'P0001'), itemOf(w, 'P0002')]
-  assert.deepEqual([taken.stage, taken.session.id, taken.issue, putOff.stage], ['progress', 's1', { number: 4 }, 'backlog'])
-  assert.deepEqual(taskHistory(openStore(w.store), 'P0001'), [{ at: now - 60, from: null, to: 'progress', by: 'migrate' }])
-  assert.deepEqual(fs.readdirSync(w.store).filter((n) => /^(boards|pending)/.test(n)).sort(), ['boards.migrated', 'pending.migrated'])
-  // An old id says what it is now.
-  assert.match(board(w, ['done', 'TA1']).out, /TA1 is not an id: ids are numbers now, like 12; TA1 is #10\./)
-  // New ids go on from the imported ones, and JSON written after the import stays out.
-  fs.mkdirSync(path.join(w.store, 'boards'))
-  fs.writeFileSync(path.join(w.store, 'boards', 'late.json'), JSON.stringify({ sessionId: 'late', goal: 'Too late', tasks: [] }))
-  assert.match(board(w, ['add', 'New step']).out, /added #14\n/)
-  assert.equal(loadSession(openStore(w.store), 'late'), null)
+  assert.deepEqual([s1.groups[0].taskId, s1.tasks[0].note], ['3', 'from pending #3'])
+  assert.match(board(w, ['add', 'Next']).out, /added #5\n/)
+  const db = openStore(w.store)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
+  const columns = (table) => db.prepare('SELECT name, type FROM pragma_table_info(?)').all(table).map((c) => c.name + ' ' + c.type)
+  assert.ok(!columns('requests').includes('legacy_id TEXT') && !columns('steps').includes('legacy_id TEXT'))
+  assert.ok(columns('tasks').includes('id INTEGER') && columns('task_events').includes('task_id INTEGER'))
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+  assert.match(board(w, ['done', 'TA1']).out, /TA1 is not an id: ids are numbers, like 12 \(board list shows them\)\./)
 })
 
-test('commands that start at once on a JSON store import it once, even when its folders stay', async () => {
+test('commands that start at once on a store of schema 1 upgrade it once', async () => {
   const w = world()
-  jsonStore(w)
-  // An open file keeps Windows from renaming boards/, so every process finds the JSON still there.
-  const held = fs.openSync(path.join(w.store, 'boards', 's1.json'), 'r')
+  storeOfSchema1(w)
   const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, AGENT_BOARD_NO_REFRESH: '1' }
   const run = () => new Promise((resolve) => spawn(process.execPath, [CLI, 'view', '--cwd', w.project], { env, stdio: 'ignore' }).on('exit', resolve))
-  try {
-    assert.deepEqual(await Promise.all([run(), run(), run(), run()]), [0, 0, 0, 0])
-    assert.ok(fs.existsSync(path.join(w.store, 'boards')))
-    assert.match(board(w, ['add', 'After']).out, /added #14\n/)
-  } finally {
-    fs.closeSync(held)
-  }
-  assert.deepEqual(['older', 'old', 's1'].map((s) => boardOf(w, s).tasks.length), [3, 2, 4])
-  assert.equal(taskHistory(openStore(w.store), 'P0001').length, 1)
+  assert.deepEqual(await Promise.all([run(), run(), run(), run()]), [0, 0, 0, 0])
+  assert.deepEqual(listTasks(openStore(w.store)).map((it) => it.id).sort(), ['3', '4'])
+  assert.match(board(w, ['add', 'After']).out, /added #5\n/)
 })
 
 test('pending follows the place: a workspace root sees it all, a space or devspace sees itself and what is inside', async () => {
@@ -578,12 +712,21 @@ test('agents lists the place\'s tasks, and which open session works on each', ()
   assert.deepEqual([agents.worker.work, agents.loose.work], [taken, null])
 })
 
+test('agents names the closed session of an open task, so the card can resume it', () => {
+  const w = world()
+  const id = deferNew(w, 'Now')
+  board(w, ['goal', 'Fix the parser'], { session: 'worker', terminal: 't7' })
+  board(w, ['take', id], { session: 'worker', terminal: 't7' })
+  const task = JSON.parse(board(w, ['agents', '--cwd', w.project]).out).tasks.find((x) => x.id === id)
+  assert.deepEqual([task.session.id, task.session.open, task.session.name], ['worker', false, 'Fix the parser'])
+})
+
 test('agents with the place * lists every place\'s tasks and open sessions', () => {
   const w = world()
   const other = path.join(w.base, 'elsewhere')
   fs.mkdirSync(other, { recursive: true })
   const here = deferNew(w, 'Here')
-  const there = /as (P\w{4})/.exec(board(w, ['defer', '--title', 'There', '--cwd', other], { session: 'far' }).out)[1]
+  const there = /as #(\d+)/.exec(board(w, ['defer', '--title', 'There', '--cwd', other], { session: 'far' }).out)[1]
   running(w, 1, 'near', w.project)
   running(w, 2, 'far', other)
   const v = JSON.parse(board(w, ['agents', '--cwd', '*']).out)
@@ -751,12 +894,12 @@ test('a step or group is named by its number, with or without #', () => {
   board(w, ['add', 'Later'])
   board(w, ['fail', '#7', '--note', 'no'])
   board(w, ['add', 'Put off'])
-  assert.match(board(w, ['defer', '#8']).out, /deferred #8 as P\w{4}\n/)
+  assert.match(board(w, ['defer', '#8']).out, /deferred #8 as #9\n/)
   board(w, ['add', 'By ops'])
-  board(w, ['ops', JSON.stringify([{ op: 'update', id: 9, status: 'done' }])])
-  assert.match(board(w, ['list']).out, /#1 Goal: Ids\n#2 ✔ One\n#4 ○ Before two\n#3 ⏸ Two, renamed\n#5 ○ In group one\n#7 ✖ Later\n#9 ✔ By ops\n/)
+  board(w, ['ops', JSON.stringify([{ op: 'update', id: 10, status: 'done' }])])
+  assert.match(board(w, ['list']).out, /#1 Goal: Ids\n#2 ✔ One\n#4 ○ Before two\n#3 ⏸ Two, renamed\n#5 ○ In group one\n#7 ✖ Later\n#10 ✔ By ops\n/)
   // An old id, and an id a shell took for a comment, answer with what to write instead.
-  assert.match(board(w, ['done', 'TA1']).out, /TA1 is not an id: ids are numbers now, like 12 \(board list shows them\)\./)
+  assert.match(board(w, ['done', 'TA1']).out, /TA1 is not an id: ids are numbers, like 12 \(board list shows them\)\./)
   assert.match(board(w, ['done']).out, /needs an id, like 12 \(a shell reads #12 as a comment: write 12 or "#12"\)/)
   // One sequence: a step's number names no group.
   assert.match(board(w, ['add', 'x', '--group', '2']).out, /no group #2\./)
