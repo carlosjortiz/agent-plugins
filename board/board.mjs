@@ -88,7 +88,7 @@ export function placeOf(dir) {
   let devspace = null
   for (const dir of ancestorsUpTo(cwd, workspaces)) {
     const name = path.basename(dir).toLowerCase()
-    if (name.endsWith('-devspace') || fs.existsSync(path.join(dir, '.claude', 'devspace.config.json'))) {
+    if (name.endsWith('-devspace') || fs.existsSync(path.join(dir, '.wade', 'devspace.config.json'))) {
       devspace = dir
       break
     }

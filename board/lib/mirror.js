@@ -2,7 +2,7 @@
 // One way only: what changes on GitHub stays there, and tasks with no issue stay on the board.
 // A task mirrors when the folders above it give both a project and the column map:
 //   .wade/tasks.json, nearest first, key by key: `sync: { field, stages: { <board stage>: <status> } }`
-//   and `project: { owner, number, scope }`, else the first .claude/devspace.config.json above it
+//   and `project: { owner, number, scope }`, else the first .wade/devspace.config.json above it
 //   ({ owner, projectNumber, projectScope }).
 import fs from 'node:fs'
 import path from 'node:path'
@@ -25,7 +25,7 @@ export function mirrorOf(dir) {
   for (let at = path.resolve(dir); ; at = path.dirname(at)) {
     const settings = readJson(path.join(at, '.wade', 'tasks.json'))
     if (settings) files.push(settings)
-    devspace ??= readJson(path.join(at, '.claude', 'devspace.config.json'))
+    devspace ??= readJson(path.join(at, '.wade', 'devspace.config.json'))
     if (path.dirname(at) === at) break
   }
   const settings = Object.assign({}, ...files.reverse())

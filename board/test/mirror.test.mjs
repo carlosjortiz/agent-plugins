@@ -12,7 +12,7 @@ const CLI = fileURLToPath(new URL('../board.mjs', import.meta.url))
 const STAGES = { backlog: 'Backlog', todo: 'Todo', progress: 'In Progress', review: 'In Review', done: 'Done' }
 const OPTIONS = Object.values(STAGES).map((name, i) => ({ id: 'opt' + i, name }))
 
-// A workspace root with the sync map, and in it a devspace whose devspace.config.json names its project
+// A workspace root with the sync map, and in it a devspace whose .wade/devspace.config.json names its project
 // and whose repos/app is a checkout of me/app. gh is a fake: a query answers with the issue in
 // issue.json, a mutation is appended to mutations.jsonl.
 function world({ sync = true, item = { id: 'I7', status: 'Backlog' } } = {}) {
@@ -21,8 +21,8 @@ function world({ sync = true, item = { id: 'I7', status: 'Backlog' } } = {}) {
   const w = { base, store: path.join(base, 'store'), project: path.join(devspace, 'repos', 'app') }
   fs.mkdirSync(path.join(base, '.wade'), { recursive: true })
   fs.writeFileSync(path.join(base, '.wade', 'tasks.json'), JSON.stringify(sync ? { sync: { field: 'Status', stages: STAGES } } : {}))
-  fs.mkdirSync(path.join(devspace, '.claude'), { recursive: true })
-  fs.writeFileSync(path.join(devspace, '.claude', 'devspace.config.json'), JSON.stringify({ owner: 'me', projectNumber: 3, projectScope: 'user' }))
+  fs.mkdirSync(path.join(devspace, '.wade'), { recursive: true })
+  fs.writeFileSync(path.join(devspace, '.wade', 'devspace.config.json'), JSON.stringify({ owner: 'me', projectNumber: 3, projectScope: 'user' }))
   fs.mkdirSync(w.project, { recursive: true })
   execFileSync('git', ['init', '-q'], { cwd: w.project })
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/me/app.git'], { cwd: w.project })
