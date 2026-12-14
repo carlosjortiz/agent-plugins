@@ -8,7 +8,7 @@ const READ = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'diff.a
 const MAX_COUNT_BYTES = 1024 * 1024
 
 function git(dir, args) {
-  return execFileSync('git', ['-C', dir, ...READ, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 })
+  return execFileSync('git', ['-C', dir, ...READ, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, windowsHide: true })
 }
 
 // Where `dir` belongs: inside a linked worktree, the same folder in the repository's main working
@@ -120,7 +120,7 @@ export function mergedInto(repo, branch, base, from) {
   }
   if (!tip || tip === from) return false
   try {
-    execFileSync('git', ['-C', repo, ...READ, 'merge-base', '--is-ancestor', tip, base], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repo, ...READ, 'merge-base', '--is-ancestor', tip, base], { stdio: 'ignore', windowsHide: true })
     return true
   } catch (error) {
     return error.status === 1 ? false : null
