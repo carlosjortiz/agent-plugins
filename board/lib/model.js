@@ -15,7 +15,7 @@ export const DAY = 24 * 60 * 60 * 1000
 //   (ctx.nextId), so a number names one thing for good. Text shows them as #1287.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
-export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task']
+export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task', 'place']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
 
 // '#12', '12' or 12 -> 12; anything else -> null.
@@ -365,6 +365,11 @@ export function applyOps(board, ops, now, ctx = {}) {
           if (item[key]?.number !== number) item[key] = { number }
         }
         lines.push('linked #' + item.id)
+      } else if (op.op === 'place') {
+        // The folder the task belongs to: where its work continues, with or without a session there.
+        if (typeof op.cwd !== 'string' || !op.cwd.trim()) return fail('place needs a folder')
+        item.origin = { ...item.origin, cwd: op.cwd, home: op.home ?? op.cwd }
+        lines.push('#' + item.id + ' placed in ' + op.cwd)
       }
       put.set(item.id, item)
     }

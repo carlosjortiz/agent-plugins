@@ -17,6 +17,7 @@
 //   board task --from-session [--title t]      this session's work as a task in progress
 //   board pause 13 --reason "<the reason the person gives>"      board resume 13      (only a task in progress)
 //   board stage 13 <backlog|todo|progress|review|done>      board link 13 [--issue 12] [--pr 57] [--branch feat/x]
+//   board place 13 <dir>            the task belongs to that folder (where its work continues), with or without a session there
 //   board ops '<json list of operations>'
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
@@ -607,6 +608,11 @@ function opsFor(command, positional, flags) {
     case 'resume': return [{ op: 'resume', id: first }]
     case 'stage': return [{ op: 'stage', id: first, stage: positional[1] }]
     case 'link': return [{ op: 'link', id: first, ...(typeof flags.issue === 'string' ? { issue: flags.issue } : {}), ...(typeof flags.pr === 'string' ? { pr: flags.pr } : {}), ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}) }]
+    case 'place': {
+      const dir = path.resolve(positional[1] ?? '')
+      if (!positional[1] || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail('Nothing changed. ' + (positional[1] ?? '(nothing)') + ' is not a folder.')
+      return [{ op: 'place', id: first, cwd: dir, home: homeOf(dir) }]
+    }
     case 'task': return flags['from-session'] ? [{ op: 'task', ...(typeof flags.title === 'string' ? { title: flags.title } : {}) }] : null
     case 'ops': return JSON.parse(first ?? '[]')
     default: return null
