@@ -1,10 +1,10 @@
 # board
 
-A task board for coding agents. Agents write their plan through this CLI, and herdr's **Tasks** tab (`D:\personal\herdr-config\mods\tasks`) shows it. It needs Node 24 for `node:sqlite`.
+A task board for coding agents. It keeps the tasks of each place (work put off, issues, features) and what each open session does, and herdr's anchor tab (`D:\personal\herdr-config\mods\space-anchor`) shows them. It needs Node 24 for `node:sqlite`.
 
 ```
 Claude Code ──hooks (each tool call)──┐
-            ──Bash: board add / done…─┼─▶ board.mjs ─▶ ~/.agent-board/board.db ─▶ herdr: Tasks tab
+            ──Bash: board defer / take…┼─▶ board.mjs ─▶ ~/.agent-board/board.db ─▶ herdr: anchor tab
 ```
 
 ## Commands
@@ -13,7 +13,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 
 | Command | What it does |
 | --- | --- |
-| `board goal "<text>" [--same]` | Each goal is a group of steps, one per request. A new goal opens a new group once the current one has steps. `--same` only renames the current group. A group made while the session holds an open task (todo, progress or review) works for that task. The Tasks tab shows each group as a foldable section, newest first. |
+| `board goal "<text>" [--same]` | Each goal is a group of steps, one per request. A new goal opens a new group once the current one has steps. `--same` only renames the current group. A group made while the session holds an open task (todo, progress or review) works for that task. |
 | `board add "<title>" [--status s] [--phase p] [--detail d] [--before 12] [--group 11]` | Adds a step to the current group (or to `--group`) and prints its id. A title that is already open answers its id, so a retry adds nothing. |
 | `board update 12 [--status s] [--phase p] [--detail d] [--note n] [--title t]` | Changes only the fields given. |
 | `board start 12 [--phase p]`, `board done 12 [--detail d]`, `board block 12 --note n`, `board fail 12 --note n` | Shortcuts for the usual status changes. |
@@ -25,9 +25,9 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board pause 1289 --reason "<why>"`, `board resume 1289` | Pauses a task in progress, only when the person says so and why (it waits on someone else's decision, or on another task); the anchor shows the reason. resume clears it. An agent that stopped to wait for an answer is not a paused task. |
 | `board stage 1289 <stage>`, `board link 1289 [--issue 12] [--pr 57] [--branch feat/x]` | Sets a task's stage by hand; links its issue, pull request or the branch it will be worked on. |
 | `board ops '<json>'` | Runs a list of operations in one call. One bad operation changes nothing. |
-| `board hook` | Reads a Claude Code hook event on stdin and records the live activity. |
-| `board gate` | The same as a sync hook. After each user message it refuses an edit, or a tool call past the third, until the board changes for that request. A session with no open task gets its branch's task first: it takes the one linked to the branch or to the issue the branch names (`feat/42-x`, `story/7`) while it waits (in backlog, or in todo with no session, as herdr's Create task button leaves it), or makes one for that issue; in todo until the session starts a step; never one another session works on, nor again one this session closed. Then an edit or a shell command (other than `board`) waits for a step in progress. It refuses to end a turn while a step is in progress, and stops a planned turn once when its latest request still has steps waiting and none blocked. A failure lets everything through. |
-| `board view --cwd <dir> [--terminal <id>]` | Prints the Tasks tab's data as JSON. |
+| `board hook` | Reads a Claude Code hook event on stdin and records the live activity. The session's first edit or shell command moves the tasks it took to progress; `Stop` ends the turn. |
+| `board gate` | The sync hook on `UserPromptSubmit`. It refuses nothing. A session with no open task gets its branch's task: it takes the one linked to the branch or to the issue the branch names (`feat/42-x`, `story/7`) while it waits (in backlog, or in todo with no session, as herdr's Create task button leaves it), or makes one for that issue, in todo; never one another session works on, nor again one this session closed. It also starts a task that waits for the prompt's command, and opens the turn the anchor's agent cards follow. |
+| `board view --cwd <dir> [--terminal <id>]` | Prints a session's board, the backlog in scope and the folder's sessions as JSON (the anchor's session search and the Changes panel read it). |
 | `board agents --cwd <dir>...` | Prints the place's tasks (done ones for a week) and its open Claude sessions, each with the task it works on, as JSON (the anchor tab's board). Each task has `steps: { done, total }`, counted over every group that works for it. Starts `board refresh-tasks` in the background at most once a minute. |
 | `board serve [--port 47913]` | Answers `/view` and `/agents` over HTTP on 127.0.0.1 with what those commands print, and `/wait?since=<version>`, a long poll that ends when the board changes. See [The server](#the-server). |
 | `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. Then it mirrors the moved tasks to their GitHub projects (below). |
@@ -64,7 +64,7 @@ node -e "import('./lib/store.js').then((s) => console.log(s.taskHistory(s.openSt
 
 Each write runs in a `BEGIN IMMEDIATE` transaction, so writers from many sessions take turns. A hook writes on every tool call. A writer that finds the database busy waits up to 5 s. Git and transcript reads run outside the transaction, so no session waits on another session's git.
 
-The database uses SQLite's rollback journal, not WAL. A WAL reader changes `board.db-shm` on every read. The Tasks tab watches this folder while the server is down and reads it again on any change, so WAL would keep it reading. With the rollback journal, a read changes no file.
+The database uses SQLite's rollback journal, not WAL. A WAL reader changes `board.db-shm` on every read. A herdr panel watches this folder while the server is down and reads it again on any change, so WAL would keep it reading. With the rollback journal, a read changes no file.
 
 The first process that opens the store creates the tables, or brings a store of schema 1 to schema 2, in one transaction that also sets the schema version. A process that starts at the same time waits for that transaction and finds the work done. Schema 2 gives each task of schema 1 (an id such as `P7K2`) the next number of the sequence, in the order the tasks were made, and the requests, stage history and step notes (`from pending #1289`) that name it follow. It also drops the ids that groups and steps had in the JSON store before the database.
 
@@ -79,11 +79,11 @@ The herdr mods start it in herdr-core as the terminal `board-server` (`hc run --
 ## A task's life
 
 ```
-defer ─▶ backlog ─take─▶ todo ─step started─▶ progress ─PR open─▶ review ─PR merged─▶ done
+defer ─▶ backlog ─take─▶ todo ─first edit──▶ progress ─PR open─▶ review ─PR merged─▶ done
             issue branch ─gate─┘                │ pause --reason / resume        (or the worktree branch merged into its base)
 ```
 
-Each stage change adds a row to `task_events`. The Tasks tab's To do box shows the backlog. The anchor tab shows every stage, and above it the open agents that work on no task.
+A task in todo moves to progress at its session's first edit or shell command (other than `board`), or when a step of it starts. Each stage change adds a row to `task_events`. The anchor tab shows every stage, and above it the open agents that work on no task.
 
 ## Scope of the pending list
 
@@ -100,8 +100,8 @@ A linked worktree counts as its repository: an item put off there belongs to the
 ## How Claude Code uses it
 
 - `~/bin/board` (Git Bash) and `~/bin/board.cmd` run `node board.mjs`.
-- The global `~/.claude/settings.json` has async hooks (`SessionStart`, `PreToolUse`, `Stop`, `SessionEnd`) that run `node board.mjs hook`, and sync hooks (`UserPromptSubmit`, `PreToolUse`, `Stop`) that run `node board.mjs gate`.
-- The global `~/.claude/CLAUDE.md` tells Claude when and how to call `board`.
+- The global `~/.claude/settings.json` has async hooks (`SessionStart`, `PreToolUse`, `Stop`, `SessionEnd`) that run `node board.mjs hook`, and one sync hook (`UserPromptSubmit`) that runs `node board.mjs gate`.
+- The global `~/.claude/CLAUDE.md` tells Claude when to call `board`: for tasks only. Nothing asks an agent to write its steps; the step commands stay for an agent that wants them.
 
 ## Test
 

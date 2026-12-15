@@ -20,7 +20,7 @@
 //   board ops '<json list of operations>'
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
-//   board gate                      the same, as a sync hook: refuses work on a request the board doesn't have
+//   board gate                      the sync hook on UserPromptSubmit: links the session to its branch's task, opens the turn
 //   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
 //   board agents --cwd <dir>...    prints the open sessions of the place and their kanban column as JSON (several --cwd: { places })
 //   board session-delete <id> --cwd <dir>
@@ -40,7 +40,7 @@ import {
 } from './lib/store.js'
 import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
-import { gateStop, gateTool } from './lib/gate.js'
+import { startsWork } from './lib/work.js'
 import { mirrorTasks } from './lib/mirror.js'
 import { DEFAULT_PORT, serve } from './lib/server.js'
 
@@ -277,6 +277,12 @@ export function handleHook(root, input) {
     const snap = active ? snapshotFor(active, path.dirname(path.resolve(cwd, file))) : null
     withSession(db, sessionId, cwd, (session) => {
       session.activity = { text: label, at }
+      // The session's first edit or shell command: the tasks it took are under way.
+      if (startsWork(input.tool_name, input.tool_input)) {
+        const moved = advanceTaken(listTasks(db, sessionId), sessionId, at)
+        for (const it of moved) saveTask(db, it, 'hook')
+        if (moved.some((it) => it.issue)) refreshSoon(root, [], { now: true })
+      }
       const step = activeStep(db, sessionId)
       if (!step) return
       step.ops = [...(step.ops ?? []), { label, at }].slice(-KEEP_OPS)
@@ -288,12 +294,16 @@ export function handleHook(root, input) {
       session.transcript = input.transcript_path ?? session.transcript ?? null
     })
   } else if (event === 'Stop' || event === 'SessionEnd') {
-    if (loadSession(db, sessionId)) withSession(db, sessionId, cwd, (session) => { session.activity = null })
+    if (loadSession(db, sessionId)) withSession(db, sessionId, cwd, (session) => {
+      session.activity = null
+      // The turn ended: the agent's card on the anchor reads done until the next prompt.
+      if (event === 'Stop' && session.turn) session.turn = { ...session.turn, ended: Date.now() }
+    })
   }
 }
 
 // A session on an issue's branch works for that issue's task, whatever started it: it takes the item
-// put off for the issue, or makes the task. Before the turn opens, so the request still needs its plan.
+// put off for the issue, or makes the task.
 function taskForBranch(root, db, sessionId, cwd) {
   const held = listTasks(db, sessionId).some((it) => OPEN_STAGES.includes(stageOfItem(it)))
   const at = held ? null : branchInfo(cwd)
@@ -309,50 +319,20 @@ function startByCommand(root, db, sessionId, cwd, prompt) {
   if (waiting.length) runOps(root, sessionId, cwd, waiting.map((it) => ({ op: 'stage', id: it.id, stage: 'progress' })))
 }
 
-// The sync hooks (UserPromptSubmit, PreToolUse, Stop) that keep the board in step with the work.
-// Returns the hook's JSON answer, or null to let the call through.
+// The sync hook on UserPromptSubmit: it links the session to its branch's task, starts a task that
+// waits for the prompt's command, and opens the turn. It refuses nothing.
 export function handleGate(root, input) {
   if (!input?.session_id || input.agent_id) return null
+  if (input.hook_event_name !== 'UserPromptSubmit') return null
   const db = openStore(root)
   const sessionId = input.session_id
-  const event = input.hook_event_name
   const cwd = input.cwd || process.cwd()
-  if (event === 'UserPromptSubmit') {
-    taskForBranch(root, db, sessionId, cwd)
-    startByCommand(root, db, sessionId, cwd, input.prompt)
-    const now = Date.now()
-    withSession(db, sessionId, cwd, (session) => {
-      session.turn = { at: now, calls: 0, planned: false }
-    })
-    return null
-  }
-  const seen = loadSession(db, sessionId)
-  if (!seen) return null
-  if (event === 'PreToolUse') {
-    const refuse = (deny) => deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: deny } } : null
-    const stepActive = () => Boolean(activeStep(db, sessionId))
-    // Most calls leave the turn as it is (it is planned): answer them without the write lock.
-    const quick = gateTool(seen.turn, input.tool_name, input.tool_input, stepActive)
-    if (quick.turn === seen.turn) return refuse(quick.deny)
-    return withSession(db, sessionId, cwd, (session) => {
-      const { turn, deny } = gateTool(session.turn, input.tool_name, input.tool_input, stepActive)
-      if (turn === session.turn && !deny) return { skipWrite: true }
-      session.turn = turn
-      return refuse(deny)
-    })
-  }
-  if (event === 'Stop') {
-    const record = loadBoard(db, sessionId)
-    const tasks = (record?.tasks ?? []).map((t) => ({ id: t.id, status: t.status, group: t.group }))
-    const reason = gateStop({ turn: seen.turn, tasks, group: record?.groups.at(-1)?.id }, input.stop_hook_active)
-    if (reason) return { decision: 'block', reason }
-    if (seen.turn) {
-      withSession(db, sessionId, cwd, (session) => {
-        if (!session.turn) return { skipWrite: true }
-        session.turn = { ...session.turn, ended: Date.now() }
-      })
-    }
-  }
+  taskForBranch(root, db, sessionId, cwd)
+  startByCommand(root, db, sessionId, cwd, input.prompt)
+  const now = Date.now()
+  withSession(db, sessionId, cwd, (session) => {
+    session.turn = { at: now }
+  })
   return null
 }
 

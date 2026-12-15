@@ -6,7 +6,7 @@ export const PHASES = ['planning', 'researching', 'coding', 'testing', 'reviewin
 export const DAY = 24 * 60 * 60 * 1000
 
 // ---------- the board: a session's requests, each a group of steps, changed by small operations ----------
-//   Board = { goal, groups: Group[], tasks: Step[] }   (named as the Tasks panel reads them: a group is a
+//   Board = { goal, groups: Group[], tasks: Step[] }   (named as the panels read them: a group is a
 //           request, a task is a step)
 //   Group = { id: '1286', goal, createdAt, taskId? }   one per request; the last one is the current group.
 //           taskId: the task ('1280') the request works for.
@@ -64,7 +64,7 @@ export function formatBoard(b) {
 //   The origin is where the item was put off: the session to open for its context. `home` is the
 //   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
 //   An item keeps its id for its whole life, through its stages (TASK_STAGES; none stored = backlog):
-//   backlog: put off, no agent yet (the Tasks panel's To do box). todo: an agent's session took it.
+//   backlog: put off, no agent yet. todo: an agent's session took it.
 //   progress: that session works on it; only here can it be paused, with the reason the person gives
 //   (only the person pauses a task: an agent waiting for an answer is not a paused task). review: its pull
 //   request is open. done: its pull request merged, its branch merged into its base, or set by hand.

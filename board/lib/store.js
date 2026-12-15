@@ -2,7 +2,7 @@
 // hooks and commands and read by herdr's mods. Every write runs in a BEGIN IMMEDIATE transaction, so
 // concurrent writers apply one after another; a writer that finds the database busy waits up to 5 s.
 // The journal is SQLite's rollback journal, not WAL: a WAL reader changes board.db-shm on every read,
-// and herdr's Tasks tab, which watches this folder, would refresh on the reads of its own refresh.
+// and a herdr panel, which watches this folder, would refresh on the reads of its own refresh.
 // Titles read from Claude's transcripts stay JSON files in cache/.
 import fs from 'node:fs'
 import os from 'node:os'

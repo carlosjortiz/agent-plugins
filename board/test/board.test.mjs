@@ -99,6 +99,20 @@ test('a taken task waits in todo through its session\'s requests, and is in prog
   assert.equal(itemOf(w, a).stage, 'progress')
 })
 
+test('a taken task is in progress once its session edits or runs a command, with no step at all', () => {
+  const w = world()
+  const a = deferNew(w, 'First')
+  board(w, ['take', a], { session: 's2' })
+  const call = (tool_name, tool_input = {}) => board(w, ['hook'], { input: JSON.stringify({ session_id: 's2', cwd: w.project, hook_event_name: 'PreToolUse', tool_name, tool_input }) })
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
+  call('Read')
+  call('Bash', { command: 'board pending' })
+  assert.equal(itemOf(w, a).stage, 'todo', 'reading and the board itself are not work on it')
+  assert.equal(gate(w, 's2', { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {} }).out, '', 'no call is refused')
+  call('Edit', { file_path: 'x.txt' })
+  assert.equal(itemOf(w, a).stage, 'progress')
+})
+
 test('a task that starts on a command stays in todo through its steps until a prompt opens with that command', () => {
   const w = world()
   const a = deferNew(w, 'First')
@@ -324,15 +338,13 @@ test('a branch names an issue only after a type prefix: feat/42-x, story/7', asy
 const tasksOf = (w) => listTasks(openStore(w.store))
 const prompt = (w, session = 's1') => gate(w, session, { hook_event_name: 'UserPromptSubmit', prompt: 'go' })
 
-test('a session on an issue branch with no task makes one in todo, linked, with no step and the turn unplanned', () => {
+test('a session on an issue branch with no task makes one in todo, linked, with no step', () => {
   const w = world()
   execFileSync('git', ['checkout', '-q', '-b', 'feat/42-stage-icons'], { cwd: w.project })
   prompt(w)
   const [item] = tasksOf(w)
   assert.deepEqual([item.stage, item.session.id, item.issue, item.branch, item.title], ['todo', 's1', { number: 42 }, 'feat/42-stage-icons', '#42 stage icons'])
   assert.deepEqual(boardOf(w).tasks, [], 'no step to remove by hand')
-  const edit = gate(w, 's1', { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {} }).out
-  assert.equal(JSON.parse(edit).hookSpecificOutput.permissionDecision, 'deny', 'the request still needs its own plan')
   board(w, ['goal', 'Draw the icons'])
   assert.equal(boardOf(w).groups.at(-1).taskId, item.id, 'the plan works for the task')
   prompt(w)
@@ -689,6 +701,7 @@ test('agents follows the turn: a new request hides the last one, and the end of 
   const w = world()
   const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
   const agent = () => JSON.parse(board(w, ['agents', '--cwd', w.project]).out).agents[0]
+  const stop = () => board(w, ['hook'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, hook_event_name: 'Stop' }) })
   running(w, 1, 's1', w.project)
   board(w, ['hook'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, hook_event_name: 'SessionStart' }) })
   assert.equal(agent().stage, 'backlog')
@@ -698,7 +711,7 @@ test('agents follows the turn: a new request hides the last one, and the end of 
   board(w, ['goal', 'First'])
   assert.equal(agent().stage, 'progress', 'a goal with no steps yet')
   board(w, ['add', 'Do it', '--status', 'done'])
-  gate({ hook_event_name: 'Stop' })
+  stop()
   assert.equal(agent().stage, 'done')
 
   gate({ hook_event_name: 'UserPromptSubmit', prompt: 'second' })
@@ -706,7 +719,7 @@ test('agents follows the turn: a new request hides the last one, and the end of 
   const second = agent()
   assert.deepEqual([second.stage, second.goal, second.task, second.total], ['progress', '', null, 0], 'not the first request, done')
   assert.ok(second.activity, 'the card can show what it does')
-  gate({ hook_event_name: 'Stop' })
+  stop()
   assert.equal(agent().stage, 'done', 'answered without a new plan')
 })
 
@@ -799,75 +812,6 @@ test('agents keeps to the asked folder when its siblings share a parent in the w
   assert.deepEqual(v.scope.roots, [mine.replace(/\//g, '\\').toLowerCase()])
 })
 
-test('the gate refuses edits and long work on a request the board does not have', () => {
-  const w = world()
-  const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
-  const call = (tool_name, tool_input = {}) => gate({ hook_event_name: 'PreToolUse', tool_name, tool_input })
-  const denied = (out) => out !== '' && JSON.parse(out).hookSpecificOutput.permissionDecision === 'deny'
-  // Before the first prompt, nothing is gated.
-  assert.equal(call('Edit'), '')
-  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'change x' })
-  assert.ok(denied(call('Edit')), 'an edit needs the board')
-  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'what is x?' })
-  assert.equal(call('Read'), '')
-  assert.equal(call('AskUserQuestion'), '', 'asking the user is free')
-  assert.equal(call('Bash', { command: 'board list' }), '', 'board itself is free')
-  assert.equal(call('Grep'), '')
-  assert.equal(call('Bash', { command: 'git log' }), '')
-  assert.ok(denied(call('Read')), 'the fourth call needs the board')
-  // Any board change plans the turn; then an edit or a shell command waits for a step in progress.
-  board(w, ['goal', 'Change x'])
-  board(w, ['add', 'Edit x'])
-  assert.ok(denied(call('Edit')), 'a planned edit needs a step in progress')
-  assert.ok(denied(call('Bash', { command: 'git status' })), 'so does a shell command')
-  assert.equal(call('Read'), '', 'reading needs no step')
-  assert.equal(call('Bash', { command: 'board list' }), '')
-  board(w, ['start', '2'])
-  assert.equal(call('Edit'), '')
-  assert.equal(call('Bash', { command: 'git status' }), '')
-  board(w, ['done', '2'])
-  assert.ok(denied(call('Edit')), 'nothing in progress again')
-  // A subagent is never gated.
-  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'and y' })
-  assert.equal(gate({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {}, agent_id: 'sub' }), '')
-  board(w, ['add', 'Edit y', '--group', '1', '--status', 'in_progress'])
-  assert.equal(call('Edit'), '')
-})
-
-test('the gate stops a planned turn once when its request has steps waiting and none blocked', () => {
-  const w = world()
-  const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
-  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'do a and b' })
-  board(w, ['goal', 'A and b'])
-  board(w, ['add', 'Do a', '--status', 'done'])
-  board(w, ['add', 'Do b'])
-  const answer = JSON.parse(gate({ hook_event_name: 'Stop' }))
-  assert.equal(answer.decision, 'block')
-  assert.match(answer.reason, /^3 of #1 still waiting, .*`board start 3`.*`board block 3 --note/)
-  assert.equal(gate({ hook_event_name: 'Stop', stop_hook_active: true }), '', 'never twice in a row')
-  board(w, ['block', '3', '--note', 'waits for the go'])
-  assert.equal(gate({ hook_event_name: 'Stop' }), '', 'a blocked step says why it stops')
-  // A turn answered without a plan is not stopped for an earlier request's steps.
-  board(w, ['update', '3', '--status', 'pending'])
-  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'what is b?' })
-  assert.equal(gate({ hook_event_name: 'Stop' }), '')
-})
-
-test('the gate keeps the turn open while a task is in progress', () => {
-  const w = world()
-  const gate = (event) => board(w, ['gate'], { input: JSON.stringify({ session_id: 's1', cwd: w.project, ...event }) }).out
-  gate({ hook_event_name: 'UserPromptSubmit', prompt: 'do it' })
-  board(w, ['add', 'Do it', '--status', 'in_progress'])
-  const answer = JSON.parse(gate({ hook_event_name: 'Stop' }))
-  assert.equal(answer.decision, 'block')
-  assert.match(answer.reason, /^2 is still in progress\. .*`board done 2 --detail/)
-  running(w, 1, 's1', w.project)
-  assert.equal(JSON.parse(board(w, ['agents', '--cwd', w.project]).out).agents[0].stage, 'progress', 'a refused stop keeps the turn open')
-  assert.equal(gate({ hook_event_name: 'Stop', stop_hook_active: true }), '', 'never twice in a row')
-  board(w, ['done', '2'])
-  assert.equal(gate({ hook_event_name: 'Stop' }), '')
-})
-
 test('a write retries a rename Windows refuses for a moment, and never leaves its temp file', async () => {
   const { writeJson } = await import('../lib/store.js')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-write-'))
@@ -952,14 +896,13 @@ test('two processes writing one board at once lose no write', async () => {
   const w = world()
   board(w, ['add', 'Running', '--status', 'in_progress'])
   gate(w, 's2', { hook_event_name: 'UserPromptSubmit' })
-  // Each process waits for the same moment, then counts 150 tool calls of s2's turn in the gate, logs
-  // 20 tool calls on s1's running step and adds 20 steps: reads, changes and writes that overlap.
+  // Each process waits for the same moment, then logs 20 tool calls on s1's running step and adds
+  // 20 steps: reads, changes and writes that overlap.
   const script = path.join(w.base, 'writer.mjs')
   fs.writeFileSync(script, [
-    "import { handleGate, handleHook, runOps } from " + JSON.stringify(new URL('../board.mjs', import.meta.url).href),
+    "import { handleHook, runOps } from " + JSON.stringify(new URL('../board.mjs', import.meta.url).href),
     'const [root, project, tag, at] = process.argv.slice(2)',
     'while (Date.now() < Number(at));',
-    "for (let i = 0; i < 150; i++) handleGate(root, { session_id: 's2', hook_event_name: 'PreToolUse', cwd: project, tool_name: 'Read', tool_input: {} })",
     'for (let i = 0; i < 20; i++) {',
     "  handleHook(root, { session_id: 's1', hook_event_name: 'PreToolUse', cwd: project, tool_name: 'Bash', tool_input: { description: tag + '-' + i } })",
     "  runOps(root, 's1', project, [{ op: 'add', title: tag + ' step ' + i }])",
@@ -974,7 +917,6 @@ test('two processes writing one board at once lose no write', async () => {
   assert.deepEqual(record.tasks.slice(1).map((t) => t.title).sort(), expected((tag, i) => tag + ' step ' + i).sort(), 'every step added')
   assert.equal(new Set(record.tasks.map((t) => t.id)).size, 41, 'each with its own id')
   assert.deepEqual(record.tasks[0].ops.map((o) => o.label).sort(), expected((tag, i) => 'running ' + tag + '-' + i).sort(), 'every tool call of the running step')
-  assert.equal(loadSession(openStore(w.store), 's2').turn.calls, 300, 'every call the gate counted')
 })
 
 test('agents with several --cwd answers each place as agents with one would', () => {
