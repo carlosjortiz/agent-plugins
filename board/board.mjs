@@ -519,6 +519,7 @@ export function checkTask(item) {
 // written in a transaction of its own that reads the task again. Then the GitHub project mirror.
 export function refreshTasks(root, now = Date.now()) {
   const db = openStore(root)
+  const merged = []
   for (const stored of listTasks(db)) {
     if (!watched(stored, now) || !stored.repo) continue
     const found = checkTask(stored)
@@ -528,11 +529,41 @@ export function refreshTasks(root, now = Date.now()) {
       if (!item || !watched(item, now)) return
       if (found.pr && JSON.stringify(found.pr) !== JSON.stringify(item.pr)) item.pr = found.pr
       if (found.issue && !item.issue) item.issue = found.issue
+      if (found.stage === 'done' && found.pr && stageOfItem(item) !== 'done' && item.base && item.session?.cwd) merged.push(item)
       if (found.stage) setStage(item, found.stage, now)
       saveTask(db, item, 'refresh')
     })
   }
+  afterMerge(root, merged, now)
   mirrorTasks(db, gh)
+}
+
+const MERGED_FOR = 7 * 24 * 60 * 60 * 1000
+const mergedFile = (root) => cacheFile(root, 'merged')
+
+// Run config.json's `onMerged` (a command as a JSON list) for each task whose pull request merged while
+// its session worked in a linked worktree: `<command> <session folder> --task <id> --branch <b> --pr <n>`.
+// A run that fails (the folder is in use, an agent still works there) is tried again at every refresh,
+// for a week. herdr's worktree-close.mjs is such a command: it closes the worktree's space and removes it.
+function afterMerge(root, merged, now) {
+  const command = readJson(path.join(root, 'config.json'))?.onMerged
+  if (!Array.isArray(command) || !command.length) return
+  const was = readJson(mergedFile(root)) ?? {}
+  const waiting = { ...was }
+  for (const item of merged) waiting[item.id] = { cwd: item.session.cwd, branch: item.branch, pr: item.pr.number, at: now }
+  for (const [id, it] of Object.entries(waiting)) {
+    if (now - it.at > MERGED_FOR) {
+      delete waiting[id]
+      continue
+    }
+    try {
+      execFileSync(command[0], [...command.slice(1), it.cwd, '--task', id, '--branch', String(it.branch ?? ''), '--pr', String(it.pr)], { stdio: 'ignore', timeout: 45000, windowsHide: true })
+      delete waiting[id]
+    } catch {
+      // stays for the next refresh
+    }
+  }
+  if (JSON.stringify(waiting) !== JSON.stringify(was)) writeJson(mergedFile(root), waiting)
 }
 
 // Start a refresh in the background when the last one is a minute old (or `now`), so `board agents`
@@ -542,7 +573,7 @@ function refreshSoon(root, items, { now: right = false } = {}) {
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
   if (!right && now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
-  if (!right && !items.some((it) => watched(it, now) && it.repo)) return
+  if (!right && !items.some((it) => watched(it, now) && it.repo) && !Object.keys(readJson(mergedFile(root)) ?? {}).length) return
   writeJson(stamp, { at: now })
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }

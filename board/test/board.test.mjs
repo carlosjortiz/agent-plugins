@@ -228,6 +228,71 @@ test('an open pull request puts a task in review, and its merge in done', (t) =>
   assert.ok(item.doneAt > 0)
 })
 
+// A command for config.json's onMerged: it adds its arguments to calls.json and exits with the code in code.txt.
+function mergedHook(w) {
+  const script = path.join(w.base, 'merged.mjs')
+  const calls = path.join(w.base, 'calls.json')
+  const code = path.join(w.base, 'code.txt')
+  fs.writeFileSync(script, [
+    "import fs from 'node:fs'",
+    'const [calls, code, ...args] = process.argv.slice(2)',
+    "const all = fs.existsSync(calls) ? JSON.parse(fs.readFileSync(calls, 'utf8')) : []",
+    'fs.writeFileSync(calls, JSON.stringify([...all, args]))',
+    "process.exit(Number(fs.readFileSync(code, 'utf8')))",
+  ].join('\n'))
+  fs.mkdirSync(w.store, { recursive: true })
+  fs.writeFileSync(path.join(w.store, 'config.json'), JSON.stringify({ onMerged: [process.execPath, script, calls, code] }))
+  const exits = (n) => fs.writeFileSync(code, String(n))
+  exits(0)
+  return { exits, calls: () => (fs.existsSync(calls) ? read(calls) : []) }
+}
+
+test('a merged pull request of a worktree task runs onMerged until it succeeds', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  const hook = mergedHook(w)
+  const answer = fakeGh(w, [{ number: 61, state: 'OPEN', url: 'https://x/pull/61', closingIssuesReferences: [] }])
+  const tree = path.join(w.base, 'tree')
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'feat/close-me', tree], { cwd: w.project })
+  const id = deferNew(w, 'Close me')
+  board(w, ['take', id, '--cwd', tree], { session: 's9' })
+  board(w, ['refresh-tasks'])
+  assert.deepEqual(hook.calls(), []) // in review: nothing merged yet
+  answer([{ number: 61, state: 'MERGED', url: 'https://x/pull/61', closingIssuesReferences: [] }])
+  hook.exits(1)
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, id).stage, 'done')
+  assert.deepEqual(hook.calls(), [[itemOf(w, id).session.cwd, '--task', id, '--branch', 'feat/close-me', '--pr', '61']])
+  hook.exits(0)
+  board(w, ['refresh-tasks'])
+  assert.equal(hook.calls().length, 2) // it failed, so it ran again
+  board(w, ['refresh-tasks'])
+  assert.equal(hook.calls().length, 2) // it succeeded: never again
+})
+
+test('onMerged stays out of a task of the main checkout and of a merge without a pull request', (t) => {
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  const w = world()
+  const hook = mergedHook(w)
+  const answer = fakeGh(w, [])
+  const tree = path.join(w.base, 'tree')
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'feat/no-pr', tree], { cwd: w.project })
+  const local = deferNew(w, 'Direct merge')
+  board(w, ['take', local, '--cwd', tree], { session: 's9' })
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd })
+  git(tree, 'commit', '-q', '--allow-empty', '-m', 'work')
+  git(w.project, 'merge', '-q', '--ff-only', 'feat/no-pr')
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, local).stage, 'done')
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/in-main'], { cwd: w.project })
+  const main = deferNew(w, 'In the main checkout')
+  board(w, ['take', main])
+  answer([{ number: 62, state: 'MERGED', url: 'https://x/pull/62', closingIssuesReferences: [] }])
+  board(w, ['refresh-tasks'])
+  assert.equal(itemOf(w, main).stage, 'done')
+  assert.deepEqual(hook.calls(), [])
+})
+
 test('a worktree branch merged into its base without a pull request puts its task in done', (t) => {
   t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
   const w = world()

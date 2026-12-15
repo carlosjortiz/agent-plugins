@@ -30,7 +30,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board view --cwd <dir> [--terminal <id>]` | Prints a session's board, the backlog in scope and the folder's sessions as JSON (the anchor's session search and the Changes panel read it). |
 | `board agents --cwd <dir>...` | Prints the place's tasks (done ones for a week) and its open Claude sessions, each with the task it works on, as JSON (the anchor tab's board). Each task has `steps: { done, total }`, counted over every group that works for it. Starts `board refresh-tasks` in the background at most once a minute. |
 | `board serve [--port 47913]` | Answers `/view` and `/agents` over HTTP on 127.0.0.1 with what those commands print, and `/wait?since=<version>`, a long poll that ends when the board changes. See [The server](#the-server). |
-| `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. Then it mirrors the moved tasks to their GitHub projects (below). |
+| `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. A pull request merged for a task taken in a linked worktree runs `onMerged` (below). Then it mirrors the moved tasks to their GitHub projects (below). |
 | `board session-delete <id> --cwd <dir>` | Deletes a closed Claude session's transcript and board. |
 
 Phases: `planning`, `researching`, `coding`, `testing`, `reviewing`, `documenting`, `waiting`.
@@ -50,7 +50,8 @@ Everything lives under `~/.agent-board/`, or under `$AGENT_BOARD_HOME` when it i
   - `tasks`: one row per task, from the moment it is put off: the session it came from, its stage, the session that took it with its repository, branch, base and starting commit, its issue, pull request and pause.
   - `task_events`: each task's stage history, one row per change, with `task_id`, `at`, `from_stage` (null when the task was made), `to_stage`, and `by` (`cli`, `hook`, `refresh` or `mirror`; `migrate` on rows from the JSON store).
   - `meta`: `next_id`, the next number of the id sequence.
-- `cache/`: titles read from Claude's transcripts, so each transcript is read once, and the time of the last `refresh-tasks`.
+- `cache/`: titles read from Claude's transcripts, so each transcript is read once, the time of the last `refresh-tasks`, and the merged tasks whose `onMerged` has not succeeded yet.
+- `config.json` (optional): `{ "onMerged": ["node", "<script>"] }`, a command `refresh-tasks` runs when the pull request of a task taken in a linked worktree merges: `<command> <session folder> --task <id> --branch <branch> --pr <number>`. A run that exits non-zero is tried again at every refresh, for a week. herdr's `scripts/worktree-close.mjs` is one: it closes the worktree's space and removes the checkout.
 
 `board view` deletes a session untouched for 30 days, with its groups and steps, and a task done over 30 days ago.
 
