@@ -19,18 +19,19 @@
 //   board pause 13 --reason "<the reason the person gives>"      board resume 13      (only a task in progress)
 //   board stage 13 <backlog|todo|progress|review|done>      board link 13 [--issue 12] [--pr 57] [--branch feat/x]
 //   board place 13 <dir>            the task belongs to that folder (where its work continues), with or without a session there
-// A backlog task with a schedule starts by itself (herdr starts it when its time comes, or next time it opens):
-//   board schedule 13 --at "09:00" | --at "2026-12-17 09:00" [--every once|hour|day|weekdays|week]
-//        [--agent claude] [--model opus] [--where worktree|space] [--repo <checkout>]      board schedule 13 --off
-//        the agent gets the task's title and detail as its prompt; `space` runs it in the task's folder, with no branch
-//   board fire 13 [--force]         for what starts it: takes it out of its schedule and prints the task to start (fired #13 as #14)
 //   board ops '<json list of operations>'
+// An automation is a prompt an agent runs by itself, once or repeated; herdr starts it and keeps its answers:
+//   board automation new --prompt "<text>" --at "09:00"|"2026-12-17 09:00" [--every once|hour|day|weekdays|week]
+//        [--title t] [--cwd <dir>] [--model opus] [--silent true] [--browser true]      (browser: it uses Zen)
+//   board automation list | edit 14 [same flags] | pause 14 | resume 14 | delete 14 | review <run> [--undo]
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
 //   board gate                      the sync hook on UserPromptSubmit: links the session to its branch's task, opens the turn
 //   board view --cwd <dir> [--terminal <id>]     prints the panel's data as JSON
 //   board agents --cwd <dir>...    prints the open sessions of the place and their kanban column as JSON (several --cwd: { places })
 //   board session-delete <id> --cwd <dir>
+//   board automations               every automation and run as JSON (herdr's Automations view)
+//   board automation start 14 [--force] | tab <run> <tab> | fail <run> --note "<why>"     what starts them uses; new and edit take --json too
 //   board serve [--port 47913]      answers view and agents over HTTP on 127.0.0.1, and /wait for changes
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -50,6 +51,9 @@ import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
 import { startsWork } from './lib/work.js'
 import { mirrorTasks } from './lib/mirror.js'
 import { DEFAULT_PORT, serve } from './lib/server.js'
+import {
+  automationsView, changeRun, deleteAutomation, editAutomation, failRun, listAutomations, newAutomation, runEvent, runOf, startRun,
+} from './lib/automations.js'
 
 const KEEP_OPS = 40
 const KEEP_DAYS = 30
@@ -277,6 +281,10 @@ export function handleHook(root, input) {
   const sessionId = input.session_id
   const event = input.hook_event_name
   const cwd = input.cwd || process.cwd()
+  if ((event === 'Stop' || event === 'SessionEnd') && runOf(db, sessionId)) writing(db, () => {
+    const run = runOf(db, sessionId)
+    if (run) runEvent(db, run, event, input.last_assistant_message)
+  })
   if (event === 'PreToolUse') {
     const call = { tool: input.tool_name, ...(input.tool_input ?? {}) }
     const label = describeCall(call)
@@ -336,7 +344,12 @@ export function handleGate(root, input) {
   const db = openStore(root)
   const sessionId = input.session_id
   const cwd = input.cwd || process.cwd()
-  taskForBranch(root, db, sessionId, cwd)
+  // An automation's session works for its run, not for the task of the branch it happens to stand on.
+  if (runOf(db, sessionId)) writing(db, () => {
+    const run = runOf(db, sessionId)
+    if (run) runEvent(db, run, 'UserPromptSubmit')
+  })
+  else taskForBranch(root, db, sessionId, cwd)
   startByCommand(root, db, sessionId, cwd, input.prompt)
   const now = Date.now()
   withSession(db, sessionId, cwd, (session) => {
@@ -441,9 +454,6 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       issue: it.issue ? { ...it.issue, url: it.web ? it.web + '/issues/' + it.issue.number : null } : null,
       pr: it.pr ? { ...it.pr, url: it.pr.url ?? (it.web ? it.web + '/pull/' + it.pr.number : null) } : null,
       branch: it.branch ?? null,
-      // When it starts by itself and how, and how the one that fired it said to run it.
-      schedule: it.schedule ?? null,
-      run: it.run ?? null,
       merged: stageOfItem(it) === 'done' && !it.pr && Boolean(it.base) ? it.base : null,
       session: it.session ? { id: it.session.id, cwd: it.session.cwd, name: names.get(it.session.id) ?? sessionName(null, null, byId.get(it.session.id), it.session.id), open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
       // The steps of every request that works for it, in any session.
@@ -590,6 +600,35 @@ function refreshSoon(root, items, { now: right = false } = {}) {
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }
 
+// ---------- automations ----------
+
+function automationsOf(root) {
+  const db = openStore(root)
+  return automationsView(db, runningSessions(), (id) => loadSession(db, id)?.terminal)
+}
+
+// `board automation <verb>`: a line for people, JSON for start (what starts the run reads it).
+function automation(root, [verb, id, extra], flags) {
+  const db = openStore(root)
+  const given = { ...flags, ...(typeof flags.json === 'string' ? JSON.parse(flags.json) : {}) }
+  const when = (a) => (a.paused ? 'paused' : a.at ? new Date(a.at).toLocaleString('sv').slice(0, 16) : 'no next time') + (a.every ? ', every ' + a.every : '')
+  const line = (a) => '#' + a.id + ' ' + a.title + ' — ' + when(a)
+  return writing(db, () => {
+    switch (verb) {
+      case 'list': return listAutomations(db).map(line).join('\n') || 'No automations.'
+      case 'new': return 'created ' + line(newAutomation(db, { ...given, cwd: path.resolve(given.cwd ?? process.cwd()) }))
+      case 'edit': return 'changed ' + line(editAutomation(db, id, { ...given, ...(given.cwd ? { cwd: path.resolve(given.cwd) } : {}) }))
+      case 'pause': case 'resume': return verb + 'd ' + line(editAutomation(db, id, { paused: verb === 'pause' }))
+      case 'delete': return 'deleted #' + deleteAutomation(db, id).id
+      case 'start': return JSON.stringify(startRun(db, id, { force: Boolean(flags.force) }))
+      case 'tab': return 'run #' + changeRun(db, id, { tab: extra }).id
+      case 'fail': return 'run #' + failRun(db, id, typeof flags.note === 'string' ? flags.note : 'It failed.').id
+      case 'review': return 'run #' + changeRun(db, id, { reviewedAt: flags.undo ? null : Date.now() }).id
+      default: throw new Error('unknown verb ' + (verb ?? '') + '; run board help')
+    }
+  })
+}
+
 // ---------- commands ----------
 
 const SHORTCUTS = {
@@ -625,12 +664,6 @@ function opsFor(command, positional, flags) {
       if (!positional[1] || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail('Nothing changed. ' + (positional[1] ?? '(nothing)') + ' is not a folder.')
       return [{ op: 'place', id: first, cwd: dir, home: homeOf(dir) }]
     }
-    case 'schedule': {
-      const text = (...keys) => Object.fromEntries(keys.filter((k) => typeof flags[k] === 'string').map((k) => [k, flags[k]]))
-      return [{ op: 'schedule', id: first, ...(flags.off ? { off: true } : {}), ...text('at', 'every', 'agent', 'model', 'where', 'repo'),
-        ...(typeof flags['agent-run'] === 'string' ? { agentRun: JSON.parse(flags['agent-run']) } : {}) }]
-    }
-    case 'fire': return [{ op: 'fire', id: first, ...(flags.force ? { force: true } : {}) }]
     case 'task': return flags['from-session'] ? [{ op: 'task', ...(typeof flags.title === 'string' ? { title: flags.title } : {}) }] : null
     case 'ops': return JSON.parse(first ?? '[]')
     default: return null
@@ -680,10 +713,24 @@ async function main() {
     process.stdout.write(JSON.stringify(agentsOf(root, cwds.length ? cwds : [process.cwd()])))
     return
   }
+  if (command === 'automations') {
+    process.stdout.write(JSON.stringify(automationsOf(root)))
+    return
+  }
+  if (command === 'automation') {
+    let text
+    try {
+      text = automation(root, positional, flags)
+    } catch (error) {
+      fail('Nothing changed. ' + error.message + '.')
+    }
+    process.stdout.write(text + '\n')
+    return
+  }
   if (command === 'serve') {
     const log = (line) => process.stdout.write(new Date().toISOString() + ' ' + line + '\n')
     const port = Number(flags.port ?? process.env.AGENT_BOARD_PORT ?? DEFAULT_PORT)
-    const answer = (route, params) => route === 'view' ? view(root, params.get('cwd'), params.get('terminal')) : agentsOf(root, params.getAll('cwd'))
+    const answer = (route, params) => route === 'view' ? view(root, params.get('cwd'), params.get('terminal')) : route === 'automations' ? automationsOf(root) : agentsOf(root, params.getAll('cwd'))
     const server = await serve(root, answer, { port, log }).catch((error) => fail('board serve: ' + error.message))
     await server.closed
     return

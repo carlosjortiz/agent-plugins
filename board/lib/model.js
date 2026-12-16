@@ -15,7 +15,7 @@ export const DAY = 24 * 60 * 60 * 1000
 //   (ctx.nextId), so a number names one thing for good. Text shows them as #1287.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
-export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task', 'place', 'schedule', 'fire', 'delete']
+export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task', 'place', 'delete']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
 
 // '#12', '12' or 12 -> 12; anything else -> null.
@@ -60,8 +60,7 @@ export function formatBoard(b) {
 // ---------- tasks: one global list of work, from put off for later to merged ----------
 //   Item = { id: '1280', title, detail?, createdAt, origin: { sessionId, cwd, home?, name },
 //            stage?, stageAt?, doneAt?, session?: { id, cwd, at }, branch?, base?, baseSha?,
-//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at }, startOn?, mirrored?,
-//            schedule?: { at, every?, last?, agent?, agentRun?, model?, where?, repo? }, run?: { agent?, ..., from? } }
+//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at }, startOn?, mirrored? }
 //   The origin is where the item was put off: the session to open for its context. `home` is the
 //   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
 //   An item keeps its id for its whole life, through its stages (TASK_STAGES; none stored = backlog):
@@ -75,59 +74,11 @@ export function formatBoard(b) {
 //   (`/aa:mode`) that a prompt of its session opens with, or another name (`issue-analyze`) for the skill
 //   that runs `board stage <id> progress`. `mirrored` is the stage last sent to its issue's GitHub
 //   project item (lib/mirror.js).
-//   `schedule` starts a backlog task by itself: at `at`, and with `every` (EVERY) again and again. It
-//   says how: the agent (`agentRun` its command line, for one that is not Claude), its model, and
-//   `where` (WHERES): a worktree of `repo` on a branch of its own, or the task's folder as it is. What
-//   fires it (the `fire` op) moves that to `run` and leaves the start to the caller: a task scheduled
-//   once is the one to start; a repeating one stays in the backlog with its next `at`, and each firing
-//   makes a copy to start (`run.from`: the task it repeats).
 
 export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
 // The stages of a task a session holds.
 export const OPEN_STAGES = ['todo', 'progress', 'review']
 export const stageOfItem = (item) => (TASK_STAGES.includes(item?.stage) ? item.stage : 'backlog')
-
-export const EVERY = ['hour', 'day', 'weekdays', 'week']
-export const WHERES = ['worktree', 'space']
-
-// A time as the command line gives it, in local time: milliseconds, '09:00' (today, or tomorrow when
-// that has passed) or '2026-12-17 09:00'. null when it is none of them.
-export function timeOf(value, now) {
-  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null
-  const text = String(value ?? '').trim()
-  if (/^\d{10,}$/.test(text)) return Number(text)
-  const clock = /^(\d{1,2}):(\d{2})$/.exec(text)
-  if (clock) {
-    if (Number(clock[1]) > 23 || Number(clock[2]) > 59) return null
-    const d = new Date(now)
-    d.setHours(Number(clock[1]), Number(clock[2]), 0, 0)
-    if (d.getTime() <= now) d.setDate(d.getDate() + 1)
-    return d.getTime()
-  }
-  const full = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})$/.exec(text)
-  if (!full) return null
-  const [y, mo, day, h, mi] = full.slice(1).map(Number)
-  const d = new Date(y, mo - 1, day, h, mi, 0, 0)
-  return d.getMonth() === mo - 1 && d.getDate() === day && h < 24 && mi < 60 ? d.getTime() : null
-}
-
-// The next time after `now` of a schedule that ran at `at`: the same local time of day, one step of
-// `every` at a time, so the runs missed while nothing looked are skipped, not made up for.
-export function nextRun(at, every, now) {
-  const d = new Date(at)
-  do {
-    if (every === 'hour') d.setHours(d.getHours() + 1)
-    else d.setDate(d.getDate() + (every === 'week' ? 7 : 1))
-  } while (d.getTime() <= now || (every === 'weekdays' && [0, 6].includes(d.getDay())))
-  return d.getTime()
-}
-
-const pad = (n) => String(n).padStart(2, '0')
-export function formatTime(ms) {
-  const d = new Date(ms)
-  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
-}
-const formatSchedule = (s) => formatTime(s.at) + (s.every ? ', every ' + (s.every === 'weekdays' ? 'weekday' : s.every) : '')
 
 // The issue number a branch names after a type prefix: issue-start's feat/123-short-name, or a story's
 // story/123. release/2024-12 names none.
@@ -164,7 +115,6 @@ export function setStage(item, stage, now) {
   if (stage !== 'progress') delete item.pause
   if (stage !== 'backlog' && stage !== 'todo') delete item.startOn
   if (stage === 'backlog') delete item.session
-  else delete item.schedule
 }
 
 // The items a session took that it now works on (it started a step): todo -> progress.
@@ -182,7 +132,7 @@ export function advanceTaken(items, sessionId, now) {
 export function formatPending(items) {
   const backlog = items.filter((it) => stageOfItem(it) === 'backlog')
   if (!backlog.length) return 'Pending is empty here.'
-  return backlog.map((it) => '#' + it.id + ' ' + it.title + (it.schedule ? ' (scheduled ' + formatSchedule(it.schedule) + ')' : '') + (it.detail ? ' — ' + it.detail : '')).join('\n')
+  return backlog.map((it) => '#' + it.id + ' ' + it.title + (it.detail ? ' — ' + it.detail : '')).join('\n')
 }
 
 // Every task with its stage, the open ones first.
@@ -429,60 +379,6 @@ export function applyOps(board, ops, now, ctx = {}) {
           if (item[key]?.number !== number) item[key] = { number }
         }
         lines.push('linked #' + item.id)
-      } else if (op.op === 'schedule') {
-        if (stageOfItem(item) !== 'backlog') return fail('#' + item.id + ' is in ' + stageOfItem(item) + '; only a backlog task is scheduled')
-        if (op.off) {
-          delete item.schedule
-          lines.push('#' + item.id + ' no longer scheduled')
-        } else {
-          const next = { ...item.schedule }
-          if (op.at !== undefined) {
-            const at = timeOf(op.at, now)
-            if (at === null) return fail('at must be a time, like "09:00" or "2026-12-17 09:00"')
-            next.at = at
-          }
-          if (next.at === undefined) return fail('schedule needs when: --at "09:00" or --at "2026-12-17 09:00"')
-          if (op.every !== undefined) {
-            if (op.every === 'once' || op.every === '') delete next.every
-            else if (!EVERY.includes(op.every)) return fail('every must be one of once, ' + EVERY.join(', '))
-            else next.every = op.every
-          }
-          if (op.where !== undefined) {
-            if (!WHERES.includes(op.where)) return fail('where must be one of ' + WHERES.join(', '))
-            next.where = op.where
-          }
-          for (const key of ['agent', 'model', 'repo']) {
-            if (op[key] === undefined) continue
-            if (typeof op[key] !== 'string') return fail(key + ' must be text')
-            if (op[key].trim()) next[key] = op[key].trim()
-            else delete next[key]
-          }
-          if (op.agentRun !== undefined) {
-            if (op.agentRun === null) delete next.agentRun
-            else if (!Array.isArray(op.agentRun) || !op.agentRun.length || op.agentRun.some((x) => typeof x !== 'string')) return fail('agentRun must be a command line as a list of texts')
-            else next.agentRun = op.agentRun
-          }
-          item.schedule = next
-          lines.push('#' + item.id + ' scheduled ' + formatSchedule(next))
-        }
-      } else if (op.op === 'fire') {
-        // The task to start now, taken out of the schedule in the same write, so two that look at once
-        // start it once: the task itself, or the copy a repeating one makes.
-        if (!item.schedule) return fail('#' + item.id + ' has no schedule')
-        if (stageOfItem(item) !== 'backlog') return fail('#' + item.id + ' is in ' + stageOfItem(item) + ', not in the backlog')
-        if (item.schedule.at > now && !op.force) return fail('#' + item.id + ' is due ' + formatTime(item.schedule.at))
-        const { at, every, last, ...run } = item.schedule
-        if (every) {
-          const copy = { id: ctx.nextId(), title: item.title, createdAt: now, origin: item.origin, stage: 'backlog', stageAt: now, run: { ...run, from: item.id } }
-          if (item.detail) copy.detail = item.detail
-          put.set(copy.id, copy)
-          item.schedule = { ...item.schedule, at: nextRun(at, every, now), last: now }
-          lines.push('fired #' + item.id + ' as #' + copy.id)
-        } else {
-          delete item.schedule
-          item.run = run
-          lines.push('fired #' + item.id + ' as #' + item.id)
-        }
       } else if (op.op === 'place') {
         // The folder the task belongs to: where its work continues, with or without a session there.
         if (typeof op.cwd !== 'string' || !op.cwd.trim()) return fail('place needs a folder')

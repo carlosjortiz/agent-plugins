@@ -4,6 +4,7 @@
 //   GET /health                     { board: true, pid, version }
 //   GET /view?cwd=<dir>[&terminal=<id>]       what `board view` prints
 //   GET /agents?cwd=<dir>[&cwd=<dir>...]      what `board agents` prints
+//   GET /automations                what `board automations` prints
 //   GET /wait?since=<version>       { version } once it differs from `since`, or after WAIT_MS
 // It exits when its own code changes, so whoever restarts it runs the new code.
 import fs from 'node:fs'
@@ -83,6 +84,7 @@ export function serve(root, answer, { port = DEFAULT_PORT, log = () => {} } = {}
         })
         return
       }
+      if (url.pathname === '/automations') return send(res, 200, answer('automations', params))
       if (url.pathname === '/view' || url.pathname === '/agents') {
         if (!params.get('cwd')) return send(res, 400, { error: 'cwd is required' })
         return send(res, 200, answer(url.pathname.slice(1), params))

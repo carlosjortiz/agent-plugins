@@ -49,7 +49,7 @@ export function writeJson(file, value) {
 
 // ---------- the database ----------
 
-const SCHEMA = 6
+const SCHEMA = 7
 // Tasks, requests and steps. Every id is a number from meta's next_id, so a number names one thing.
 const WORK = `
 CREATE TABLE tasks (
@@ -58,8 +58,7 @@ CREATE TABLE tasks (
   origin_session TEXT, origin_cwd TEXT NOT NULL, origin_home TEXT, origin_name TEXT,
   session_id TEXT, session_cwd TEXT, session_at INTEGER,
   repo TEXT, branch TEXT, base TEXT, base_sha TEXT, web TEXT,
-  issue INTEGER, pr_number INTEGER, pr_url TEXT, pr_state TEXT, pause_reason TEXT, pause_at INTEGER, start_on TEXT, mirrored TEXT,
-  schedule TEXT, run TEXT
+  issue INTEGER, pr_number INTEGER, pr_url TEXT, pr_state TEXT, pause_reason TEXT, pause_at INTEGER, start_on TEXT, mirrored TEXT
 );
 CREATE INDEX tasks_session ON tasks (session_id);
 CREATE TABLE task_events (
@@ -85,6 +84,22 @@ CREATE TABLE steps (
 CREATE INDEX steps_session ON steps (session_id, position);
 CREATE INDEX steps_request ON steps (request_id);
 `
+// The automations and their runs (lib/automations.js).
+const AUTOMATION_TABLES = `
+CREATE TABLE automations (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, cwd TEXT NOT NULL, at INTEGER, every TEXT,
+  agent TEXT, agent_run TEXT, model TEXT, silent INTEGER NOT NULL DEFAULT 0, browser INTEGER NOT NULL DEFAULT 0,
+  paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+);
+CREATE TABLE runs (
+  id INTEGER PRIMARY KEY, automation_id INTEGER NOT NULL REFERENCES automations (id) ON DELETE CASCADE,
+  due_at INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL,
+  declared INTEGER NOT NULL DEFAULT 0, silent INTEGER NOT NULL DEFAULT 0, reviewed_at INTEGER,
+  session_id TEXT, tab TEXT, result TEXT, note TEXT
+);
+CREATE INDEX runs_automation ON runs (automation_id, started_at);
+CREATE INDEX runs_session ON runs (session_id);
+`
 const WORK_INDEXES = ['tasks_session', 'task_events_task', 'requests_session', 'requests_task', 'steps_session', 'steps_request']
 const DDL = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value);
@@ -93,6 +108,7 @@ CREATE TABLE sessions (
   activity TEXT, turn TEXT, updated_at INTEGER NOT NULL
 );
 ${WORK}
+${AUTOMATION_TABLES}
 INSERT INTO meta (key, value) VALUES ('next_id', 1);
 `
 
@@ -127,9 +143,10 @@ function setUp(db) {
         if (version < 3) db.exec('ALTER TABLE tasks ADD COLUMN start_on TEXT')
         if (version === 4) db.exec('ALTER TABLE tasks RENAME COLUMN sync_status TO mirrored')
         else if (version < 4) db.exec('ALTER TABLE tasks ADD COLUMN mirrored TEXT')
-        db.exec('ALTER TABLE tasks ADD COLUMN schedule TEXT')
-        db.exec('ALTER TABLE tasks ADD COLUMN run TEXT')
+        // Schema 6 scheduled tasks; automations took their place.
+        if (version === 6) for (const column of ['schedule', 'run']) db.exec('ALTER TABLE tasks DROP COLUMN ' + column)
       }
+      if (version > 0) db.exec(AUTOMATION_TABLES)
       // The tasks from before the mirror stand where they are: only a later move goes to GitHub.
       if (version > 0 && version < 5) db.exec('UPDATE tasks SET mirrored = stage')
       db.exec('PRAGMA user_version = ' + SCHEMA)
@@ -150,8 +167,8 @@ function numberTasks(db) {
   db.exec('CREATE TEMP TABLE task_numbers (old TEXT PRIMARY KEY, new INTEGER NOT NULL)')
   const number = db.prepare('INSERT INTO task_numbers (old, new) VALUES (?, ?)')
   for (const { id } of db.prepare('SELECT id FROM old_tasks ORDER BY created_at, id').all()) number.run(id, Number(nextId(db)))
-  // Schema 2's columns: start_on, mirrored, schedule and run came later.
-  const taskColumns = TASK.slice(1).map(([column]) => column).filter((column) => !['start_on', 'mirrored', 'schedule', 'run'].includes(column)).join(', ')
+  // Schema 2's columns: start_on and mirrored came later.
+  const taskColumns = TASK.slice(1).map(([column]) => column).filter((column) => !['start_on', 'mirrored'].includes(column)).join(', ')
   db.exec('INSERT INTO tasks (id, ' + taskColumns + ') SELECT n.new, ' + taskColumns + ' FROM old_tasks t JOIN task_numbers n ON n.old = t.id')
   db.exec('INSERT INTO task_events (task_id, at, from_stage, to_stage, by) SELECT n.new, e.at, e.from_stage, e.to_stage, e.by FROM old_task_events e JOIN task_numbers n ON n.old = e.task_id ORDER BY e.rowid')
   db.exec('INSERT INTO requests (id, session_id, goal, created_at, task_id) SELECT r.id, r.session_id, r.goal, r.created_at, n.new FROM old_requests r LEFT JOIN task_numbers n ON n.old = r.task_id')
@@ -198,7 +215,7 @@ const TASK = [
   ['session_id', 'session.id'], ['session_cwd', 'session.cwd'], ['session_at', 'session.at'],
   ['repo'], ['branch'], ['base'], ['base_sha', 'baseSha'], ['web'], ['issue', 'issue.number'],
   ['pr_number', 'pr.number'], ['pr_url', 'pr.url'], ['pr_state', 'pr.state'], ['pause_reason', 'pause.reason'], ['pause_at', 'pause.at'],
-  ['start_on', 'startOn'], ['mirrored'], ['schedule', 'schedule', 'json'], ['run', 'run', 'json'],
+  ['start_on', 'startOn'], ['mirrored'],
 ]
 
 function fromRow(columns, row) {

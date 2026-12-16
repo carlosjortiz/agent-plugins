@@ -676,7 +676,7 @@ test('a store of schema 1 numbers its tasks in the order they were made, and wha
   assert.deepEqual([s1.groups[0].taskId, s1.tasks[0].note], ['3', 'from pending #3'])
   assert.match(board(w, ['add', 'Next']).out, /added #5\n/)
   const db = openStore(w.store)
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 7)
   const columns = (table) => db.prepare('SELECT name, type FROM pragma_table_info(?)').all(table).map((c) => c.name + ' ' + c.type)
   assert.ok(!columns('requests').includes('legacy_id TEXT') && !columns('steps').includes('legacy_id TEXT'))
   assert.ok(columns('tasks').includes('id INTEGER') && columns('task_events').includes('task_id INTEGER'))
@@ -1066,73 +1066,6 @@ test('place moves a task to another folder, where no session has to exist', () =
   assert.equal(r.code, 1)
   assert.match(r.out, /is not a folder/)
 })
-
-test('a backlog task takes a schedule, and agents gives it; another stage refuses one', () => {
-  const w = world()
-  const id = deferNew(w, 'Weekly report')
-  assert.match(board(w, ['schedule', id, '--at', '2030-01-07 09:00', '--every', 'week', '--model', 'opus', '--where', 'space']).out, new RegExp('#' + id + ' scheduled 2030-01-07 09:00, every week'))
-  const at = new Date(2030, 0, 7, 9, 0).getTime()
-  assert.deepEqual(itemOf(w, id).schedule, { at, every: 'week', model: 'opus', where: 'space' })
-  // A later call changes only what it names.
-  board(w, ['schedule', id, '--every', 'once', '--agent', 'codex', '--agent-run', '["codex","--full-auto"]'])
-  assert.deepEqual(itemOf(w, id).schedule, { at, model: 'opus', where: 'space', agent: 'codex', agentRun: ['codex', '--full-auto'] })
-  assert.equal(JSON.parse(board(w, ['agents', '--cwd', w.project]).out).tasks.find((t) => t.id === id).schedule.at, at)
-  assert.match(board(w, ['pending']).out, /Weekly report \(scheduled 2030-01-07 09:00\)/)
-  for (const bad of [['--at', 'soon'], ['--at', '25:00'], ['--every', 'year'], ['--where', 'moon']]) assert.equal(board(w, ['schedule', id, ...bad]).code, 1)
-  assert.equal(board(w, ['schedule', deferNew(w, 'No time'), '--model', 'opus']).code, 1)
-  board(w, ['schedule', id, '--off'])
-  assert.equal(itemOf(w, id).schedule, undefined)
-  // Taken by hand, a task leaves its schedule behind.
-  board(w, ['schedule', id, '--at', '2030-01-07 09:00'])
-  board(w, ['take', id])
-  assert.equal(itemOf(w, id).schedule, undefined)
-  assert.equal(board(w, ['schedule', id, '--at', '09:00']).code, 1)
-})
-
-test('fire starts a task scheduled once as itself, only when due, and only once', () => {
-  const w = world()
-  const id = deferNew(w, 'Clean the logs')
-  board(w, ['schedule', id, '--at', '2030-01-07 09:00', '--model', 'haiku'])
-  assert.match(board(w, ['fire', id]).out, /is due 2030-01-07 09:00/)
-  board(w, ['schedule', id, '--at', '2020-01-07 09:00'])
-  assert.match(board(w, ['fire', id]).out, new RegExp('fired #' + id + ' as #' + id + '\\n'))
-  const fired = itemOf(w, id)
-  assert.equal(fired.schedule, undefined)
-  assert.deepEqual(fired.run, { model: 'haiku' })
-  assert.equal(fired.stage, 'backlog')
-  assert.equal(board(w, ['fire', id]).code, 1)
-})
-
-test('fire leaves a repeating task in the backlog with its next time, and makes a copy to start', () => {
-  const w = world()
-  const id = deferNew(w, 'Daily digest')
-  board(w, ['schedule', id, '--at', '2020-01-07 09:00', '--every', 'day', '--where', 'space'])
-  const copy = new RegExp('fired #' + id + ' as #(\\d+)').exec(board(w, ['fire', id]).out)[1]
-  assert.notEqual(copy, id)
-  const made = itemOf(w, copy)
-  assert.deepEqual([made.title, made.stage, made.run], ['Daily digest', 'backlog', { where: 'space', from: id }])
-  const kept = itemOf(w, id)
-  const next = new Date(kept.schedule.at)
-  assert.ok(kept.schedule.at > Date.now() && kept.schedule.at - Date.now() <= 24 * 3600 * 1000 + 3600 * 1000)
-  assert.deepEqual([next.getHours(), next.getMinutes(), kept.schedule.every], [9, 0, 'day'])
-  // Not due again until then.
-  assert.equal(board(w, ['fire', id]).code, 1)
-})
-
-test('times read as local, and a repeating schedule skips what it missed', async () => {
-  const { timeOf, nextRun } = await import('../lib/model.js')
-  const now = new Date(2026, 11, 16, 10, 0).getTime() // a Wednesday
-  assert.equal(timeOf('09:00', now), new Date(2026, 11, 17, 9, 0).getTime())
-  assert.equal(timeOf('18:30', now), new Date(2026, 11, 16, 18, 30).getTime())
-  assert.equal(timeOf('2026-12-24 08:05', now), new Date(2026, 11, 24, 8, 5).getTime())
-  assert.equal(timeOf('2026-02-30 08:00', now), null)
-  const at = new Date(2026, 11, 11, 9, 0).getTime() // the Friday before
-  assert.equal(nextRun(at, 'day', now), new Date(2026, 11, 17, 9, 0).getTime())
-  assert.equal(nextRun(at, 'week', now), new Date(2026, 11, 18, 9, 0).getTime())
-  assert.equal(nextRun(at, 'hour', now), new Date(2026, 11, 16, 11, 0).getTime())
-  assert.equal(nextRun(at, 'weekdays', new Date(2026, 11, 18, 10, 0).getTime()), new Date(2026, 11, 21, 9, 0).getTime())
-})
-
 test('delete removes a task with its history, keeps the requests that worked for it, and stays in its place', () => {
   const w = world()
   const id = deferNew(w, 'Made by mistake')
