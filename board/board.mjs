@@ -18,6 +18,11 @@
 //   board pause 13 --reason "<the reason the person gives>"      board resume 13      (only a task in progress)
 //   board stage 13 <backlog|todo|progress|review|done>      board link 13 [--issue 12] [--pr 57] [--branch feat/x]
 //   board place 13 <dir>            the task belongs to that folder (where its work continues), with or without a session there
+// A backlog task with a schedule starts by itself (herdr starts it when its time comes, or next time it opens):
+//   board schedule 13 --at "09:00" | --at "2026-12-17 09:00" [--every once|hour|day|weekdays|week]
+//        [--agent claude] [--model opus] [--where worktree|space] [--repo <checkout>]      board schedule 13 --off
+//        the agent gets the task's title and detail as its prompt; `space` runs it in the task's folder, with no branch
+//   board fire 13 [--force]         for what starts it: takes it out of its schedule and prints the task to start (fired #13 as #14)
 //   board ops '<json list of operations>'
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
@@ -433,6 +438,9 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       issue: it.issue ? { ...it.issue, url: it.web ? it.web + '/issues/' + it.issue.number : null } : null,
       pr: it.pr ? { ...it.pr, url: it.pr.url ?? (it.web ? it.web + '/pull/' + it.pr.number : null) } : null,
       branch: it.branch ?? null,
+      // When it starts by itself and how, and how the one that fired it said to run it.
+      schedule: it.schedule ?? null,
+      run: it.run ?? null,
       merged: stageOfItem(it) === 'done' && !it.pr && Boolean(it.base) ? it.base : null,
       session: it.session ? { id: it.session.id, cwd: it.session.cwd, name: names.get(it.session.id) ?? sessionName(null, null, byId.get(it.session.id), it.session.id), open: live.has(it.session.id), terminal: byId.get(it.session.id)?.terminal ?? null } : null,
       // The steps of every request that works for it, in any session.
@@ -613,6 +621,12 @@ function opsFor(command, positional, flags) {
       if (!positional[1] || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail('Nothing changed. ' + (positional[1] ?? '(nothing)') + ' is not a folder.')
       return [{ op: 'place', id: first, cwd: dir, home: homeOf(dir) }]
     }
+    case 'schedule': {
+      const text = (...keys) => Object.fromEntries(keys.filter((k) => typeof flags[k] === 'string').map((k) => [k, flags[k]]))
+      return [{ op: 'schedule', id: first, ...(flags.off ? { off: true } : {}), ...text('at', 'every', 'agent', 'model', 'where', 'repo'),
+        ...(typeof flags['agent-run'] === 'string' ? { agentRun: JSON.parse(flags['agent-run']) } : {}) }]
+    }
+    case 'fire': return [{ op: 'fire', id: first, ...(flags.force ? { force: true } : {}) }]
     case 'task': return flags['from-session'] ? [{ op: 'task', ...(typeof flags.title === 'string' ? { title: flags.title } : {}) }] : null
     case 'ops': return JSON.parse(first ?? '[]')
     default: return null
