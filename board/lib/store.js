@@ -328,6 +328,11 @@ export function saveTask(db, item, by) {
     .run(Number(item.id), item.stageAt ?? item.createdAt, was, stage, by)
 }
 
+// Its history goes with it, and the requests that worked for it keep no task (the tables' foreign keys).
+export function deleteTask(db, id) {
+  db.prepare('DELETE FROM tasks WHERE id = ?').run(Number(id))
+}
+
 // A task's stage changes, oldest first: [{ at, from, to, by }], `from` null when it was made.
 export function taskHistory(db, id) {
   return db.prepare('SELECT at, from_stage AS "from", to_stage AS "to", by FROM task_events WHERE task_id = ? ORDER BY at, rowid').all(Number(id)).map((r) => ({ ...r }))

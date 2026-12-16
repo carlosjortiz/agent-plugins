@@ -1132,3 +1132,24 @@ test('times read as local, and a repeating schedule skips what it missed', async
   assert.equal(nextRun(at, 'hour', now), new Date(2026, 11, 16, 11, 0).getTime())
   assert.equal(nextRun(at, 'weekdays', new Date(2026, 11, 18, 10, 0).getTime()), new Date(2026, 11, 21, 9, 0).getTime())
 })
+
+test('delete removes a task with its history, keeps the requests that worked for it, and stays in its place', () => {
+  const w = world()
+  const id = deferNew(w, 'Made by mistake')
+  const kept = deferNew(w, 'Kept')
+  board(w, ['take', id])
+  assert.equal(boardOf(w).groups.at(-1).taskId, id)
+  assert.match(board(w, ['ops', JSON.stringify([{ op: 'delete', id }, { op: 'add', title: 'Goes on' }])]).out, new RegExp('deleted #' + id + ' Made by mistake'))
+  assert.equal(itemOf(w, id), null)
+  assert.deepEqual(taskHistory(openStore(w.store), id), [])
+  assert.equal(boardOf(w).groups.at(-1).taskId, undefined)
+  assert.ok(boardOf(w).tasks.some((s) => s.title === 'Goes on'))
+  assert.equal(itemOf(w, kept).title, 'Kept')
+  assert.equal(board(w, ['delete', id]).code, 1)
+  // A task of another place: only with --any.
+  const other = { ...w, project: path.join(w.base, 'other') }
+  fs.mkdirSync(other.project)
+  assert.equal(board(other, ['delete', kept], { session: 's9' }).code, 1)
+  assert.match(board(other, ['delete', kept, '--any'], { session: 's9' }).out, /deleted #/)
+  assert.equal(itemOf(w, kept), null)
+})

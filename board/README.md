@@ -20,6 +20,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board remove 12`, `board list` | Removes a step. Prints the board. |
 | `board defer [12] [--title t] [--detail d]` | Puts work off for later: a step of this board (it leaves the board) or a new item. `detail` holds the context a later session needs. |
 | `board pending`, `board take 1289`, `board resolve 1289` | Lists the backlog in scope. `take` takes one item for this session: the item moves to todo, and a step for it joins the current group when that group has no step yet, else a new group named after the task. That group works for the task. `take` prints `took #1289 as #1290`. `resolve` marks one item done. |
+| `board delete 1289 [--any]` | Deletes a task for good, with its history: for one made by mistake, where `resolve` says it was done. Its GitHub issue stays as it is. `--any` finds it in any place, not only the session's. |
 | `board tasks` | Lists every task in scope with its stage, issue, pull request and pause. |
 | `board task --from-session [--title t]` | Makes this session's work a task of its own, in progress: the current goal unless titled. The current group works for the task. |
 | `board pause 1289 --reason "<why>"`, `board resume 1289` | Pauses a task in progress, only when the person says so and why (it waits on someone else's decision, or on another task); the anchor shows the reason. resume clears it. An agent that stopped to wait for an answer is not a paused task. |

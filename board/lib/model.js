@@ -15,7 +15,7 @@ export const DAY = 24 * 60 * 60 * 1000
 //   (ctx.nextId), so a number names one thing for good. Text shows them as #1287.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
-export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task', 'place', 'schedule', 'fire']
+export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task', 'place', 'schedule', 'fire', 'delete']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
 
 // '#12', '12' or 12 -> 12; anything else -> null.
@@ -231,13 +231,16 @@ function setFields(task, op, now, moves) {
 
 // Apply a list of operations. All or nothing: one bad operation changes nothing.
 // ctx: { pending: the items in scope, mine: the items this session took (any scope), origin: this session
-//        ({ sessionId, cwd, name }), nextId: () => a new id for a step, group or task }
-// Returns { error } or { board, lines, started, finished, changed, items, linked }: `items` are the
-// task items to write (new or changed), `linked` the ids of those a session just took.
+//        ({ sessionId, cwd, name }), nextId: () => a new id for a step, group or task,
+//        all: the items of every place, for a `delete` with `any` }
+// Returns { error } or { board, lines, started, finished, changed, items, linked, deleted }: `items` are the
+// task items to write (new or changed), `linked` the ids of those a session just took,
+// `deleted` the ids of those to delete.
 export function applyOps(board, ops, now, ctx = {}) {
   if (!Array.isArray(ops) || !ops.length) return { error: 'ops must be a non-empty list' }
   const b = JSON.parse(JSON.stringify({ groups: [], tasks: [], ...board }))
   const put = new Map()
+  const deleted = new Set()
   const linked = []
   const moves = { started: [], finished: [] }
   const lines = []
@@ -254,13 +257,13 @@ export function applyOps(board, ops, now, ctx = {}) {
   const namedTask = (value, missing) => {
     const id = idOf(value)
     if (id === null) return { why: notAnId(value) }
-    const it = put.get(id) ?? (ctx.pending ?? []).find((x) => x.id === id)
+    const it = deleted.has(id) ? null : put.get(id) ?? (ctx.pending ?? []).find((x) => x.id === id)
     return it ? { found: JSON.parse(JSON.stringify(it)) } : { why: missing(id) }
   }
-  const items = () => [...(ctx.pending ?? []).filter((x) => !put.has(x.id)), ...put.values()]
+  const items = () => [...(ctx.pending ?? []).filter((x) => !put.has(x.id) && !deleted.has(x.id)), ...put.values()]
   const session = () => ({ id: ctx.origin?.sessionId, cwd: ctx.origin?.cwd, at: now })
   // The open task this session took last: a new group works for it too.
-  const openTask = () => [...(ctx.mine ?? []).filter((x) => !put.has(x.id)), ...put.values()]
+  const openTask = () => [...(ctx.mine ?? []).filter((x) => !put.has(x.id) && !deleted.has(x.id)), ...put.values()]
     .filter((it) => it.session?.id === ctx.origin?.sessionId && OPEN_STAGES.includes(stageOfItem(it)))
     .sort((x, y) => (x.session.at ?? 0) - (y.session.at ?? 0)).pop()?.id
   // A new group at the end of the board: the current one from now on.
@@ -368,6 +371,17 @@ export function applyOps(board, ops, now, ctx = {}) {
       setStage(item, 'done', now)
       put.set(item.id, item)
       lines.push('resolved #' + item.id)
+    } else if (op.op === 'delete') {
+      // Gone for good, with its history: for a task made by mistake, where `resolve` says it was done.
+      // The requests that worked for it stay, for no task.
+      const id = idOf(op.id)
+      const item = op.any && id !== null && !deleted.has(id) ? (ctx.all ?? []).find((x) => x.id === id) : null
+      const { found, why } = item ? { found: item } : namedTask(op.id, (n) => 'no task #' + n + '; list with board tasks')
+      if (why) return fail(why)
+      put.delete(found.id)
+      deleted.add(found.id)
+      for (const g of b.groups) if (g.taskId === found.id) delete g.taskId
+      lines.push('deleted #' + found.id + ' ' + found.title)
     } else if (op.op === 'task') {
       // This session's work as a task of its own, already in progress (in todo with `auto`, until a
       // step starts): the current goal unless titled.
@@ -479,7 +493,7 @@ export function applyOps(board, ops, now, ctx = {}) {
     }
   }
   b.goal = currentGroup(b)?.goal ?? ''
-  return { board: b, lines, started: moves.started, finished: moves.finished, changed, items: [...put.values()], linked }
+  return { board: b, lines, started: moves.started, finished: moves.finished, changed, items: [...put.values()], linked, deleted: [...deleted] }
 }
 
 // The kanban column of a board's current group (its newest request), in column order.

@@ -10,6 +10,7 @@
 //   board remove 12                 board list                      board pending
 //   board defer [12] [--title t] [--detail "<context for a later session>"]
 //   board take 13                   board resolve 13
+//   board delete 13 [--any]         deletes a task for good (one made by mistake; resolve marks one done); --any: of any place
 // Groups, steps and tasks share one sequence of numbers, so 12 names one thing. Text shows it as #12: write
 // 12 in a shell, where # starts a comment.
 // A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done.
@@ -41,7 +42,7 @@ import {
   isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, autoTask, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
 } from './lib/model.js'
 import {
-  activeStep, cacheFile, deleteBoard, listSessions, listTasks, loadBoard, loadSession, loadStep, loadTask, nextId,
+  activeStep, cacheFile, deleteBoard, deleteTask, listSessions, listTasks, loadBoard, loadSession, loadStep, loadTask, nextId,
   openStore, prune, readJson, rootDir, saveBoard, saveSession, saveStepLog, saveTask, stepCounts, writeJson, writing,
 } from './lib/store.js'
 import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
@@ -197,14 +198,16 @@ export function runOps(root, sessionId, cwd, ops) {
         pending: pendingInScope(tasks, place.scope),
         mine: tasks.filter((it) => it.session?.id === sessionId),
         origin,
+        all: tasks,
         nextId: () => nextId(db),
       })
       if (result.error) throw new Refused(result.error)
       for (const it of result.items) saveTask(db, it, 'cli')
+      for (const id of result.deleted) deleteTask(db, id)
       const moved = [...result.items]
       // A step started: the tasks this session took are under way.
       if (result.started.length) {
-        const latest = new Map([...tasks, ...result.items].map((it) => [it.id, it]))
+        const latest = new Map([...tasks.filter((it) => !result.deleted.includes(it.id)), ...result.items].map((it) => [it.id, it]))
         for (const it of advanceTaken([...latest.values()], sessionId, now)) {
           saveTask(db, it, 'cli')
           moved.push(it)
@@ -610,6 +613,7 @@ function opsFor(command, positional, flags) {
     case 'pending': return [{ op: 'list', scope: 'pending' }]
     case 'defer': return [{ op: 'defer', ...(first ? { id: first } : {}), ...pick(flags) }]
     case 'take': return [{ op: 'take', id: first }]
+    case 'delete': return [{ op: 'delete', id: first, ...(flags.any ? { any: true } : {}) }]
     case 'resolve': return [{ op: 'resolve', id: first }]
     case 'tasks': return [{ op: 'list', scope: 'tasks' }]
     case 'pause': return [{ op: 'pause', id: first, reason: typeof flags.reason === 'string' ? flags.reason : positional.slice(1).join(' ') }]
