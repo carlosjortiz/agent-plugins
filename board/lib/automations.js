@@ -2,11 +2,13 @@
 // person to read. herdr starts them (herdr-config's my-brand and scripts/automations.mjs) and shows them
 // (its Automations view); the board keeps them and, through Claude Code's hooks, catches how each run ends.
 //
-//   Automation = { id, title, prompt, cwd, at?, every?, agent?, agentRun?, model?, silent, browser, paused, createdAt }
+//   Automation = { id, title, prompt, cwd, at?, every?, agent?, agentRun?, model?, silent, notify, browser, paused, createdAt }
 //     at: its next time; none once a one-time automation ran. every: EVERY, none for once.
 //     silent: its answer waits for nobody, unless the run failed or needs the person.
+//     notify: the person is told when an answer that waits for them is ready (one that failed or needs
+//     them is always told).
 //     browser: it uses the shared Zen window, so it waits while another such run is under way.
-//   Run = { id, automationId, dueAt, startedAt, endedAt?, outcome, declared, silent, reviewedAt?, sessionId?, tab?, result?, note? }
+//   Run = { id, automationId, dueAt, startedAt, endedAt?, outcome, declared, silent, notify, reviewedAt?, sessionId?, tab?, result?, note? }
 //     outcome: OUTCOMES. declared: the agent said how it ended (MARK), else it is taken as done and waits
 //     for the person whatever `silent` says. A run's answer follows its session until it is reviewed:
 //     a later turn (the person answered it) replaces it.
@@ -58,11 +60,19 @@ export function nextRun(at, every, now) {
 
 const MARK = /^\s*[*_`]*AUTOMATION:\s*(done|needs-you|failed)[*_`.]*\s*$/i
 
+// What the agent is told of who reads its answer, by how the automation ends.
+function readerOf({ silent, notify }) {
+  if (silent) return 'Nobody expects this answer: it is kept as a record, so keep it brief. The person is told only if it failed or needs them. '
+  if (notify) return 'The person is waiting for this answer and is notified when it is ready: its first sentence, after any title, is what the notification shows, so put what matters most there. '
+  return 'The person reads this answer when they look at their automations; nothing tells them it is ready. '
+}
+
 export function promptFor(automation) {
   return automation.prompt + '\n\n---\n'
     + 'This is an automation: it runs with nobody watching, and the person reads only your last message, later. '
+    + readerOf(automation)
     + 'Write the whole answer in that message, in Markdown and in the language of the request; ```mermaid blocks are drawn. '
-    + 'End it with one line that says how it went: `AUTOMATION: done`, `AUTOMATION: needs-you` (you need an answer, a decision or a login) or `AUTOMATION: failed`.'
+    + 'End it with one line that says how it went: `AUTOMATION: done`, `AUTOMATION: needs-you` (you need an answer, a decision or a login) or `AUTOMATION: failed`. With either of the last two, open the message with what you need or what failed: the person is notified with that first sentence.'
 }
 
 // An agent's last message as a run keeps it: the text without the line that says how it went, and that.
@@ -83,9 +93,9 @@ export function waits(run) {
 
 // ---------- the tables ----------
 
-const AUTOMATION = { id: 'id', title: 'title', prompt: 'prompt', cwd: 'cwd', at: 'at', every: 'every', agent: 'agent', agentRun: 'agent_run', model: 'model', silent: 'silent', browser: 'browser', paused: 'paused', createdAt: 'created_at' }
-const RUN = { id: 'id', automationId: 'automation_id', dueAt: 'due_at', startedAt: 'started_at', endedAt: 'ended_at', outcome: 'outcome', declared: 'declared', silent: 'silent', reviewedAt: 'reviewed_at', sessionId: 'session_id', tab: 'tab', result: 'result', note: 'note' }
-const FLAGS = new Set(['silent', 'browser', 'paused', 'declared'])
+const AUTOMATION = { id: 'id', title: 'title', prompt: 'prompt', cwd: 'cwd', at: 'at', every: 'every', agent: 'agent', agentRun: 'agent_run', model: 'model', silent: 'silent', notify: 'notify', browser: 'browser', paused: 'paused', createdAt: 'created_at' }
+const RUN = { id: 'id', automationId: 'automation_id', dueAt: 'due_at', startedAt: 'started_at', endedAt: 'ended_at', outcome: 'outcome', declared: 'declared', silent: 'silent', notify: 'notify', reviewedAt: 'reviewed_at', sessionId: 'session_id', tab: 'tab', result: 'result', note: 'note' }
+const FLAGS = new Set(['silent', 'notify', 'browser', 'paused', 'declared'])
 const IDS = new Set(['id', 'automationId'])
 
 function read(fields, row) {
@@ -144,7 +154,7 @@ function checked(item, fields, now) {
     next.at = timeOf(fields.at, now)
     if (next.at === null) throw new Error('at must be a time, like "09:00" or "2026-12-17 09:00"')
   }
-  for (const key of ['silent', 'browser', 'paused']) if (fields[key] !== undefined) next[key] = fields[key] === true || fields[key] === 'true'
+  for (const key of ['silent', 'notify', 'browser', 'paused']) if (fields[key] !== undefined) next[key] = fields[key] === true || fields[key] === 'true'
   if (!next.prompt) throw new Error('an automation needs a prompt')
   if (!next.cwd) throw new Error('an automation needs a folder (cwd)')
   next.title ||= next.prompt.split(/\r?\n/)[0].slice(0, 60)
@@ -152,7 +162,7 @@ function checked(item, fields, now) {
 }
 
 export function newAutomation(db, fields, now = Date.now()) {
-  const item = checked({ silent: false, browser: false, paused: false, createdAt: now }, fields, now)
+  const item = checked({ silent: false, notify: true, browser: false, paused: false, createdAt: now }, fields, now)
   if (!item.at) throw new Error('an automation needs when: --at "09:00" or --at "2026-12-17 09:00"')
   item.id = nextId(db)
   write(db, 'automations', AUTOMATION, item)
@@ -190,7 +200,7 @@ export function startRun(db, id, { force = false, now = Date.now() } = {}) {
       return { wait: true }
     }
   }
-  const run = { id: nextId(db), automationId: item.id, dueAt: force ? now : item.at, startedAt: now, outcome: 'running', declared: false, silent: item.silent }
+  const run = { id: nextId(db), automationId: item.id, dueAt: force ? now : item.at, startedAt: now, outcome: 'running', declared: false, silent: item.silent, notify: item.notify }
   if (!force) {
     if (item.every) item.at = nextRun(item.at, item.every, now)
     else delete item.at

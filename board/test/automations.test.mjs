@@ -149,3 +149,23 @@ test('a store of schema 6 keeps its tasks and gets the automations', () => {
   make(w, '--at', '09:00')
   assert.equal(all(w).automations.length, 1)
 })
+
+test('an automation notifies unless told not to, its runs take it along, and the agent knows who reads it', () => {
+  const w = world()
+  const past = ['--at', '2020-01-07 09:00', '--every', 'day']
+  const told = start(w, make(w, ...past)), quiet = start(w, make(w, ...past, '--notify', 'false')), silent = start(w, make(w, ...past, '--silent', 'true'))
+  assert.deepEqual([told.run.notify, quiet.run.notify], [true, false])
+  assert.equal(runOf(w, quiet.run.id).notify, false)
+  assert.match(told.prompt, /is notified when it is ready/)
+  assert.match(quiet.prompt, /nothing tells them/)
+  assert.match(silent.prompt, /Nobody expects this answer/)
+})
+
+test('a store of schema 7 keeps its automations, which go on notifying', () => {
+  const w = world()
+  const id = make(w, '--at', '09:00', '--every', 'day')
+  const db = new DatabaseSync(path.join(w.store, 'board.db'))
+  db.exec('ALTER TABLE automations DROP COLUMN notify; ALTER TABLE runs DROP COLUMN notify; PRAGMA user_version = 7')
+  db.close()
+  assert.deepEqual(all(w).automations.map((a) => [a.id, a.notify]), [[id, true]])
+})

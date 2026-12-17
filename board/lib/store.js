@@ -49,7 +49,7 @@ export function writeJson(file, value) {
 
 // ---------- the database ----------
 
-const SCHEMA = 7
+const SCHEMA = 8
 // Tasks, requests and steps. Every id is a number from meta's next_id, so a number names one thing.
 const WORK = `
 CREATE TABLE tasks (
@@ -88,13 +88,13 @@ CREATE INDEX steps_request ON steps (request_id);
 const AUTOMATION_TABLES = `
 CREATE TABLE automations (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, cwd TEXT NOT NULL, at INTEGER, every TEXT,
-  agent TEXT, agent_run TEXT, model TEXT, silent INTEGER NOT NULL DEFAULT 0, browser INTEGER NOT NULL DEFAULT 0,
+  agent TEXT, agent_run TEXT, model TEXT, silent INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 1, browser INTEGER NOT NULL DEFAULT 0,
   paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
 );
 CREATE TABLE runs (
   id INTEGER PRIMARY KEY, automation_id INTEGER NOT NULL REFERENCES automations (id) ON DELETE CASCADE,
   due_at INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL,
-  declared INTEGER NOT NULL DEFAULT 0, silent INTEGER NOT NULL DEFAULT 0, reviewed_at INTEGER,
+  declared INTEGER NOT NULL DEFAULT 0, silent INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 1, reviewed_at INTEGER,
   session_id TEXT, tab TEXT, result TEXT, note TEXT
 );
 CREATE INDEX runs_automation ON runs (automation_id, started_at);
@@ -146,7 +146,8 @@ function setUp(db) {
         // Schema 6 scheduled tasks; automations took their place.
         if (version === 6) for (const column of ['schedule', 'run']) db.exec('ALTER TABLE tasks DROP COLUMN ' + column)
       }
-      if (version > 0) db.exec(AUTOMATION_TABLES)
+      if (version > 0 && version < 7) db.exec(AUTOMATION_TABLES)
+      if (version === 7) for (const table of ['automations', 'runs']) db.exec('ALTER TABLE ' + table + ' ADD COLUMN notify INTEGER NOT NULL DEFAULT 1')
       // The tasks from before the mirror stand where they are: only a later move goes to GitHub.
       if (version > 0 && version < 5) db.exec('UPDATE tasks SET mirrored = stage')
       db.exec('PRAGMA user_version = ' + SCHEMA)

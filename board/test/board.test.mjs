@@ -676,7 +676,7 @@ test('a store of schema 1 numbers its tasks in the order they were made, and wha
   assert.deepEqual([s1.groups[0].taskId, s1.tasks[0].note], ['3', 'from pending #3'])
   assert.match(board(w, ['add', 'Next']).out, /added #5\n/)
   const db = openStore(w.store)
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 7)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8)
   const columns = (table) => db.prepare('SELECT name, type FROM pragma_table_info(?)').all(table).map((c) => c.name + ' ' + c.type)
   assert.ok(!columns('requests').includes('legacy_id TEXT') && !columns('steps').includes('legacy_id TEXT'))
   assert.ok(columns('tasks').includes('id INTEGER') && columns('task_events').includes('task_id INTEGER'))

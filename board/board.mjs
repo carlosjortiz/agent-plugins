@@ -22,7 +22,7 @@
 //   board ops '<json list of operations>'
 // An automation is a prompt an agent runs by itself, once or repeated; herdr starts it and keeps its answers:
 //   board automation new --prompt "<text>" --at "09:00"|"2026-12-17 09:00" [--every once|hour|day|weekdays|week]
-//        [--title t] [--cwd <dir>] [--model opus] [--silent true] [--browser true]      (browser: it uses Zen)
+//        [--title t] [--cwd <dir>] [--model opus] [--notify false] [--silent true] [--browser true]      (browser: it uses Zen)
 //   board automation list | edit 14 [same flags] | pause 14 | resume 14 | delete 14 | review <run> [--undo]
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
