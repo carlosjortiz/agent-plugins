@@ -15,7 +15,7 @@ export const DAY = 24 * 60 * 60 * 1000
 //   (ctx.nextId), so a number names one thing for good. Text shows them as #1287.
 //   `goal` repeats the current group's goal, for readers that know only one goal.
 
-export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task', 'place', 'delete']
+export const OPS = ['add', 'update', 'remove', 'goal', 'list', 'defer', 'take', 'resolve', 'pause', 'resume', 'stage', 'link', 'task', 'place', 'delete', 'discard']
 const MARK = { pending: '○', in_progress: '◉', done: '✔', blocked: '⏸', failed: '✖' }
 
 // '#12', '12' or 12 -> 12; anything else -> null.
@@ -60,14 +60,17 @@ export function formatBoard(b) {
 // ---------- tasks: one global list of work, from put off for later to merged ----------
 //   Item = { id: '1280', title, detail?, createdAt, origin: { sessionId, cwd, home?, name },
 //            stage?, stageAt?, doneAt?, session?: { id, cwd, at }, branch?, base?, baseSha?,
-//            issue?: { number }, pr?: { number, url?, state? }, pause?: { reason, at }, startOn?, mirrored? }
+//            issue?: { number, state? }, pr?: { number, url?, state? }, pause?: { reason, at }, discard?: { reason },
+//            startOn?, mirrored? }
 //   The origin is where the item was put off: the session to open for its context. `home` is the
 //   place it belongs to when that is not `cwd`: the repository of a linked worktree, or a place set by hand.
 //   An item keeps its id for its whole life, through its stages (TASK_STAGES; none stored = backlog):
 //   backlog: put off, no agent yet. todo: an agent's session took it.
 //   progress: that session works on it; only here can it be paused, with the reason the person gives
 //   (only the person pauses a task: an agent waiting for an answer is not a paused task). review: its pull
-//   request is open. done: its pull request merged, its branch merged into its base, or set by hand.
+//   request is open. done: its pull request merged, its branch merged into its base, its issue closed as
+//   completed, or set by hand. discarded: it ended without being done, for `discard.reason` when one is
+//   known: the person said so, or its issue was closed as not planned. `doneAt` is when it ended, either way.
 //   `branch`, `base` and `baseSha` are where the session worked when it took the item: its branch, the
 //   branch of the repository's main checkout when that is a linked worktree, and the commit it started from.
 //   `startOn` holds the task in todo, whatever its session does, until something starts it: a command
@@ -75,7 +78,7 @@ export function formatBoard(b) {
 //   that runs `board stage <id> progress`. `mirrored` is the stage last sent to its issue's GitHub
 //   project item (lib/mirror.js).
 
-export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done']
+export const TASK_STAGES = ['backlog', 'todo', 'progress', 'review', 'done', 'discarded']
 // The stages of a task a session holds.
 export const OPEN_STAGES = ['todo', 'progress', 'review']
 export const stageOfItem = (item) => (TASK_STAGES.includes(item?.stage) ? item.stage : 'backlog')
@@ -110,11 +113,26 @@ export function setStage(item, stage, now) {
   if (stageOfItem(item) === stage) return
   item.stage = stage
   item.stageAt = now
-  if (stage === 'done') item.doneAt = now
+  if (stage === 'done' || stage === 'discarded') item.doneAt = now
   else delete item.doneAt
   if (stage !== 'progress') delete item.pause
+  if (stage !== 'discarded') delete item.discard
   if (stage !== 'backlog' && stage !== 'todo') delete item.startOn
   if (stage === 'backlog') delete item.session
+}
+
+// The stage an issue closed on GitHub puts its task in, with the reason when it is discarded, or null:
+// closed as completed is done, closed as not planned or as a duplicate is discarded. Only when GitHub
+// says something new (`found`, against the item as stored), so a task the person brought back stays.
+// A pull request that is open, merged or in an unknown state decides instead.
+const CLOSED_AS = { COMPLETED: ['done'], NOT_PLANNED: ['discarded', 'Issue closed as not planned'], DUPLICATE: ['discarded', 'Issue closed as a duplicate'] }
+export function endByIssue(item, found) {
+  const issue = found.issueState ?? item.issue?.state
+  const pr = found.pr ?? item.pr
+  const news = issue !== item.issue?.state || pr?.state !== item.pr?.state
+  if (!news || !CLOSED_AS[issue] || (pr && pr.state !== 'CLOSED') || ['done', 'discarded'].includes(stageOfItem(item))) return null
+  const [stage, reason] = CLOSED_AS[issue]
+  return { stage, reason }
 }
 
 // The items a session took that it now works on (it started a step): todo -> progress.
@@ -138,10 +156,10 @@ export function formatPending(items) {
 // Every task with its stage, the open ones first.
 export function formatTasks(items) {
   if (!items.length) return 'No tasks here.'
-  const order = (it) => ['progress', 'todo', 'review', 'backlog', 'done'].indexOf(stageOfItem(it))
+  const order = (it) => ['progress', 'todo', 'review', 'backlog', 'done', 'discarded'].indexOf(stageOfItem(it))
   return [...items].sort((a, b) => order(a) - order(b)).map((it) => '#' + it.id + ' [' + stageOfItem(it) + '] ' + it.title
     + (it.issue ? ' #' + it.issue.number : '') + (it.pr ? ' PR #' + it.pr.number + (it.pr.state ? ' ' + it.pr.state.toLowerCase() : '') : '')
-    + (it.pause ? ' (paused: ' + it.pause.reason + ')' : '')).join('\n')
+    + (it.pause ? ' (paused: ' + it.pause.reason + ')' : '') + (it.discard ? ' (' + it.discard.reason + ')' : '')).join('\n')
 }
 
 // The items that belong inside `scope`, newest first.
@@ -182,7 +200,7 @@ function setFields(task, op, now, moves) {
 // Apply a list of operations. All or nothing: one bad operation changes nothing.
 // ctx: { pending: the items in scope, mine: the items this session took (any scope), origin: this session
 //        ({ sessionId, cwd, name }), nextId: () => a new id for a step, group or task,
-//        all: the items of every place, for a `delete` with `any` }
+//        all: the items of every place, for a `delete`, `discard` or `stage` with `any` }
 // Returns { error } or { board, lines, started, finished, changed, items, linked, deleted }: `items` are the
 // task items to write (new or changed), `linked` the ids of those a session just took,
 // `deleted` the ids of those to delete.
@@ -209,6 +227,12 @@ export function applyOps(board, ops, now, ctx = {}) {
     if (id === null) return { why: notAnId(value) }
     const it = deleted.has(id) ? null : put.get(id) ?? (ctx.pending ?? []).find((x) => x.id === id)
     return it ? { found: JSON.parse(JSON.stringify(it)) } : { why: missing(id) }
+  }
+  // The same, or with `any` a task of any place.
+  const anyTask = (op, missing) => {
+    const id = idOf(op.id)
+    const it = op.any && id !== null && !deleted.has(id) ? put.get(id) ?? (ctx.all ?? []).find((x) => x.id === id) : null
+    return it ? { found: JSON.parse(JSON.stringify(it)) } : namedTask(op.id, missing)
   }
   const items = () => [...(ctx.pending ?? []).filter((x) => !put.has(x.id) && !deleted.has(x.id)), ...put.values()]
   const session = () => ({ id: ctx.origin?.sessionId, cwd: ctx.origin?.cwd, at: now })
@@ -324,9 +348,7 @@ export function applyOps(board, ops, now, ctx = {}) {
     } else if (op.op === 'delete') {
       // Gone for good, with its history: for a task made by mistake, where `resolve` says it was done.
       // The requests that worked for it stay, for no task.
-      const id = idOf(op.id)
-      const item = op.any && id !== null && !deleted.has(id) ? (ctx.all ?? []).find((x) => x.id === id) : null
-      const { found, why } = item ? { found: item } : namedTask(op.id, (n) => 'no task #' + n + '; list with board tasks')
+      const { found, why } = anyTask(op, (id) => 'no task #' + id + '; list with board tasks')
       if (why) return fail(why)
       put.delete(found.id)
       deleted.add(found.id)
@@ -349,7 +371,7 @@ export function applyOps(board, ops, now, ctx = {}) {
       lines.push('task #' + item.id + ' in progress')
       changed = true
     } else {
-      const { found: item, why } = namedTask(op.id, (id) => 'no task #' + id + '; list with board tasks')
+      const { found: item, why } = anyTask(op, (id) => 'no task #' + id + '; list with board tasks')
       if (why) return fail(why)
       if (op.op === 'pause') {
         if (stageOfItem(item) !== 'progress') return fail('#' + item.id + ' is in ' + stageOfItem(item) + '; only a task in progress pauses')
@@ -360,6 +382,12 @@ export function applyOps(board, ops, now, ctx = {}) {
         if (!item.pause) return fail('#' + item.id + ' is not paused')
         delete item.pause
         lines.push('resumed #' + item.id)
+      } else if (op.op === 'discard') {
+        // It won't be done: it leaves the board and keeps why. `stage` brings it back.
+        if (op.reason !== undefined && typeof op.reason !== 'string') return fail('reason must be text')
+        setStage(item, 'discarded', now)
+        if (op.reason?.trim()) item.discard = { reason: op.reason.trim() }
+        lines.push('discarded #' + item.id + ' ' + item.title)
       } else if (op.op === 'stage') {
         if (!TASK_STAGES.includes(op.stage)) return fail('stage must be one of ' + TASK_STAGES.join(', '))
         if (op.startOn !== undefined && (typeof op.startOn !== 'string' || !op.startOn.trim())) return fail('startOn must name what starts the task, such as /aa:mode')

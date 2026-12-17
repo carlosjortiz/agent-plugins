@@ -11,13 +11,14 @@
 //   board defer [12] [--title t] [--detail "<context for a later session>"]
 //   board take 13                   board resolve 13
 //   board delete 13 [--any]         deletes a task for good (one made by mistake; resolve marks one done); --any: of any place
+//   board discard 13 [--reason "<why>"] [--any]      a task that won't be done: it leaves the board; board stage brings it back
 // Groups, steps and tasks share one sequence of numbers, so 12 names one thing. Text shows it as #12: write
 // 12 in a shell, where # starts a comment.
-// A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done.
+// A pending item is a task for its whole life: backlog -> todo (taken) -> progress -> review (PR open) -> done, or discarded.
 //   board tasks                     every task here with its stage
 //   board task --from-session [--title t]      this session's work as a task in progress
 //   board pause 13 --reason "<the reason the person gives>"      board resume 13      (only a task in progress)
-//   board stage 13 <backlog|todo|progress|review|done>      board link 13 [--issue 12] [--pr 57] [--branch feat/x]
+//   board stage 13 <backlog|todo|progress|review|done> [--any]      board link 13 [--issue 12] [--pr 57] [--branch feat/x]
 //   board place 13 <dir>            the task belongs to that folder (where its work continues), with or without a session there
 //   board ops '<json list of operations>'
 // An automation is a prompt an agent runs by itself, once or repeated; herdr starts it and keeps its answers:
@@ -40,7 +41,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   addStats, ancestorsUpTo, applyOps, describeCall, formatBoard, gitDelta, isUnder, locate, normPath, pendingInScope, sessionName,
-  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, autoTask, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
+  isFreshTurn, snapshotOf, stageOf, writtenFile, advanceTaken, autoTask, endByIssue, issueFromBranch, setStage, stageOfItem, OPEN_STAGES,
 } from './lib/model.js'
 import {
   activeStep, cacheFile, deleteBoard, deleteTask, listSessions, listTasks, loadBoard, loadSession, loadStep, loadTask, nextId,
@@ -406,7 +407,7 @@ function boardIn(world, sessionId) {
   return world.boards.get(sessionId)
 }
 
-// How long a done task stays on the anchor's board.
+// How long a done task stays on the anchor's board. A discarded one is listed apart until it is pruned.
 const SHOW_DONE = 7 * DAY
 
 // The open Claude sessions inside the place of `cwd` (a linked worktree counts where its repository is),
@@ -451,6 +452,7 @@ export function agentsHere(root, cwd, world = agentsWorld(root)) {
       stageAt: it.stageAt ?? it.createdAt,
       doneAt: it.doneAt ?? null,
       pause: it.pause ?? null,
+      discard: it.discard ?? null,
       issue: it.issue ? { ...it.issue, url: it.web ? it.web + '/issues/' + it.issue.number : null } : null,
       pr: it.pr ? { ...it.pr, url: it.pr.url ?? (it.web ? it.web + '/pull/' + it.pr.number : null) } : null,
       branch: it.branch ?? null,
@@ -501,6 +503,37 @@ function agentsOf(root, cwds) {
 const REFRESH_EVERY = 60 * 1000
 const PR_AFTER_MERGE = 14 * 24 * 60 * 60 * 1000
 
+// The tasks whose issue can still end them: all that haven't ended, in the backlog too.
+const followsIssue = (item) => Boolean(item.issue) && !['done', 'discarded'].includes(stageOfItem(item))
+const issueKey = (item) => (item.web ?? webOf(item.repo ?? item.origin.home ?? item.origin.cwd) ?? '') + '#' + item.issue.number
+
+// How the issues of `items` stand, asked in one query: issueKey -> OPEN, COMPLETED, NOT_PLANNED or
+// DUPLICATE. One GitHub gives nothing for is left out, and so is every one when gh can't answer.
+function issueStates(items) {
+  const asked = new Map()
+  for (const item of items) {
+    const key = issueKey(item)
+    const repo = /github\.com\/([^/]+)\/([^/#]+)#(\d+)$/i.exec(key)
+    if (repo) asked.set(key, repo.slice(1))
+  }
+  const keys = [...asked.keys()]
+  const states = new Map()
+  // GitHub takes about 100 of these at once with room to spare.
+  for (let i = 0; i < keys.length; i += 100) {
+    const some = keys.slice(i, i + 100)
+    const query = 'query {' + some.map((key, n) => {
+      const [owner, name, number] = asked.get(key)
+      return ' i' + n + ': repository(owner: ' + JSON.stringify(owner) + ', name: ' + JSON.stringify(name) + ') { issue(number: ' + number + ') { state stateReason } }'
+    }).join('') + ' }'
+    const data = gh(['api', 'graphql', '-f', 'query=' + query])?.data
+    some.forEach((key, n) => {
+      const issue = data?.['i' + n]?.issue
+      if (issue) states.set(key, issue.state === 'CLOSED' ? issue.stateReason ?? 'COMPLETED' : 'OPEN')
+    })
+  }
+  return states
+}
+
 // Open tasks, and those a merge into their base put in done without a pull request: a branch merged
 // into its base for testing may still get its pull request, which then decides the stage.
 function watched(item, now) {
@@ -542,17 +575,28 @@ export function checkTask(item) {
 export function refreshTasks(root, now = Date.now()) {
   const db = openStore(root)
   const merged = []
-  for (const stored of listTasks(db)) {
-    if (!watched(stored, now) || !stored.repo) continue
-    const found = checkTask(stored)
+  const tasks = listTasks(db)
+  const issues = issueStates(tasks.filter(followsIssue))
+  for (const stored of tasks) {
+    const asks = watched(stored, now) && stored.repo
+    if (!asks && !followsIssue(stored)) continue
+    const found = asks ? checkTask(stored) : {}
+    const issueState = followsIssue(stored) ? issues.get(issueKey(stored)) : null
+    if (issueState && issueState !== stored.issue.state) found.issueState = issueState
     if (!Object.keys(found).length) continue
     writing(db, () => {
       const item = loadTask(db, stored.id)
-      if (!item || !watched(item, now)) return
+      if (!item || !(watched(item, now) || followsIssue(item))) return
+      const end = found.stage ? null : endByIssue(item, found)
       if (found.pr && JSON.stringify(found.pr) !== JSON.stringify(item.pr)) item.pr = found.pr
       if (found.issue && !item.issue) item.issue = found.issue
       if (found.stage === 'done' && found.pr && stageOfItem(item) !== 'done' && item.base && item.session?.cwd) merged.push(item)
+      if (found.issueState && item.issue) item.issue.state = found.issueState
       if (found.stage) setStage(item, found.stage, now)
+      if (end) {
+        setStage(item, end.stage, now)
+        if (end.reason) item.discard = { reason: end.reason }
+      }
       saveTask(db, item, 'refresh')
     })
   }
@@ -595,7 +639,7 @@ function refreshSoon(root, items, { now: right = false } = {}) {
   const stamp = cacheFile(root, 'tasks-refresh')
   const now = Date.now()
   if (!right && now - (readJson(stamp)?.at ?? 0) < REFRESH_EVERY) return
-  if (!right && !items.some((it) => watched(it, now) && it.repo) && !Object.keys(readJson(mergedFile(root)) ?? {}).length) return
+  if (!right && !items.some((it) => (watched(it, now) && it.repo) || followsIssue(it)) && !Object.keys(readJson(mergedFile(root)) ?? {}).length) return
   writeJson(stamp, { at: now })
   spawn(process.execPath, [fileURLToPath(import.meta.url), 'refresh-tasks'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
 }
@@ -653,11 +697,12 @@ function opsFor(command, positional, flags) {
     case 'defer': return [{ op: 'defer', ...(first ? { id: first } : {}), ...pick(flags) }]
     case 'take': return [{ op: 'take', id: first }]
     case 'delete': return [{ op: 'delete', id: first, ...(flags.any ? { any: true } : {}) }]
+    case 'discard': return [{ op: 'discard', id: first, ...(typeof flags.reason === 'string' ? { reason: flags.reason } : {}), ...(flags.any ? { any: true } : {}) }]
     case 'resolve': return [{ op: 'resolve', id: first }]
     case 'tasks': return [{ op: 'list', scope: 'tasks' }]
     case 'pause': return [{ op: 'pause', id: first, reason: typeof flags.reason === 'string' ? flags.reason : positional.slice(1).join(' ') }]
     case 'resume': return [{ op: 'resume', id: first }]
-    case 'stage': return [{ op: 'stage', id: first, stage: positional[1] }]
+    case 'stage': return [{ op: 'stage', id: first, stage: positional[1], ...(flags.any ? { any: true } : {}) }]
     case 'link': return [{ op: 'link', id: first, ...(typeof flags.issue === 'string' ? { issue: flags.issue } : {}), ...(typeof flags.pr === 'string' ? { pr: flags.pr } : {}), ...(typeof flags.branch === 'string' ? { branch: flags.branch } : {}) }]
     case 'place': {
       const dir = path.resolve(positional[1] ?? '')

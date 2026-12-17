@@ -676,7 +676,7 @@ test('a store of schema 1 numbers its tasks in the order they were made, and wha
   assert.deepEqual([s1.groups[0].taskId, s1.tasks[0].note], ['3', 'from pending #3'])
   assert.match(board(w, ['add', 'Next']).out, /added #5\n/)
   const db = openStore(w.store)
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9)
   const columns = (table) => db.prepare('SELECT name, type FROM pragma_table_info(?)').all(table).map((c) => c.name + ' ' + c.type)
   assert.ok(!columns('requests').includes('legacy_id TEXT') && !columns('steps').includes('legacy_id TEXT'))
   assert.ok(columns('tasks').includes('id INTEGER') && columns('task_events').includes('task_id INTEGER'))
@@ -1085,4 +1085,82 @@ test('delete removes a task with its history, keeps the requests that worked for
   assert.equal(board(other, ['delete', kept], { session: 's9' }).code, 1)
   assert.match(board(other, ['delete', kept, '--any'], { session: 's9' }).out, /deleted #/)
   assert.equal(itemOf(w, kept), null)
+})
+
+// A fake gh with an answer for a branch's pull request and another for the issues' query.
+function fakeGitHub(t, w) {
+  const script = path.join(w.base, 'gh.mjs')
+  const file = path.join(w.base, 'gh.json')
+  fs.writeFileSync(script, "import fs from 'node:fs'\nconst all = JSON.parse(fs.readFileSync(process.env.FAKE_GH, 'utf8'))\nprocess.stdout.write(JSON.stringify(process.argv[2] === 'api' ? all.issue && { data: { i0: { issue: all.issue } } } : all.pr))\n")
+  process.env.AGENT_BOARD_GH = JSON.stringify([process.execPath, script])
+  process.env.FAKE_GH = file
+  t.after(() => { delete process.env.AGENT_BOARD_GH; delete process.env.FAKE_GH })
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/repo.git'], { cwd: w.project })
+  return (pr, issue) => {
+    fs.writeFileSync(file, JSON.stringify({ pr: pr ? [{ number: 57, state: pr, url: 'https://x/pull/57', closingIssuesReferences: [] }] : [], issue }))
+    board(w, ['refresh-tasks'])
+  }
+}
+const OPEN = { state: 'OPEN', stateReason: null }
+const COMPLETED = { state: 'CLOSED', stateReason: 'COMPLETED' }
+const NOT_PLANNED = { state: 'CLOSED', stateReason: 'NOT_PLANNED' }
+
+test('discard ends a task with its reason, off the columns, and stage brings it back', () => {
+  const w = world()
+  const id = deferNew(w, 'Not needed')
+  assert.match(board(w, ['discard', id, '--reason', 'Done another way']).out, /discarded #/)
+  const item = itemOf(w, id)
+  assert.deepEqual([item.stage, item.discard, item.doneAt > 0], ['discarded', { reason: 'Done another way' }, true])
+  const [task] = JSON.parse(board(w, ['agents', '--cwd', w.project]).out).tasks
+  assert.deepEqual([task.stage, task.discard], ['discarded', { reason: 'Done another way' }])
+  assert.doesNotMatch(board(w, ['pending']).out, /Not needed/)
+  board(w, ['stage', id, 'backlog'])
+  const back = itemOf(w, id)
+  assert.deepEqual([back.stage, back.discard, back.doneAt], ['backlog', undefined, undefined])
+})
+
+test('discard and stage reach a task of another place only with --any', () => {
+  const w = world()
+  const id = deferNew(w, 'Elsewhere')
+  const other = { ...w, project: fs.mkdtempSync(path.join(os.tmpdir(), 'board-other-')) }
+  assert.notEqual(board(other, ['discard', id], { session: 's9' }).code, 0)
+  assert.equal(board(other, ['discard', id, '--any'], { session: 's9' }).code, 0)
+  assert.equal(itemOf(w, id).stage, 'discarded')
+  board(other, ['stage', id, 'todo', '--any'], { session: 's9' })
+  assert.equal(itemOf(w, id).stage, 'todo')
+})
+
+test('a closed issue ends its task: completed in done, not planned in discarded, the backlog too', (t) => {
+  for (const [issue, stage, discard] of [[COMPLETED, 'done', undefined], [NOT_PLANNED, 'discarded', { reason: 'Issue closed as not planned' }]]) {
+    const w = world()
+    const github = fakeGitHub(t, w)
+    const id = deferNew(w, 'Waiting')
+    board(w, ['link', id, '--issue', '12'])
+    github(null, OPEN)
+    assert.deepEqual([itemOf(w, id).stage, itemOf(w, id).issue], ['backlog', { number: 12, state: 'OPEN' }])
+    github(null, issue)
+    assert.deepEqual([itemOf(w, id).stage, itemOf(w, id).discard], [stage, discard])
+  }
+})
+
+test('an issue closed while its pull request is open waits for it; a pull request closed with its issue open moves nothing', (t) => {
+  const w = world()
+  const github = fakeGitHub(t, w)
+  execFileSync('git', ['checkout', '-q', '-b', 'feat/12-x'], { cwd: w.project })
+  const id = deferNew(w, 'Reviewed')
+  board(w, ['take', id])
+  github('OPEN', OPEN)
+  github('CLOSED', OPEN)
+  assert.deepEqual([itemOf(w, id).stage, itemOf(w, id).pr.state], ['review', 'CLOSED'])
+  github('OPEN', NOT_PLANNED)
+  assert.equal(itemOf(w, id).stage, 'review')
+  github('CLOSED', NOT_PLANNED)
+  assert.equal(itemOf(w, id).stage, 'discarded')
+  // Brought back by the person: what GitHub already said does not end it again; gh failing neither.
+  board(w, ['stage', id, 'todo'])
+  github('CLOSED', NOT_PLANNED)
+  github('CLOSED', null)
+  assert.equal(itemOf(w, id).stage, 'todo')
+  github('MERGED', COMPLETED)
+  assert.equal(itemOf(w, id).stage, 'done')
 })

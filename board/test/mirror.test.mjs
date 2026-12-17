@@ -14,7 +14,7 @@ const OPTIONS = Object.values(STAGES).map((name, i) => ({ id: 'opt' + i, name })
 
 // A workspace root with the sync map, and in it a devspace whose .wade/devspace.config.json names its project
 // and whose repos/app is a checkout of me/app. gh is a fake: a query answers with the issue in
-// issue.json, a mutation is appended to mutations.jsonl.
+// issue.json, a mutation is appended to mutations.jsonl. How the issues stand (`query {`) gets no answer.
 function world({ sync = true, item = { id: 'I7', status: 'Backlog' } } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'board-mirror-'))
   const devspace = path.join(base, 'app-devspace')
@@ -32,6 +32,7 @@ function world({ sync = true, item = { id: 'I7', status: 'Backlog' } } = {}) {
 const args = process.argv.slice(2)
 const query = (args.find((a) => a.startsWith('query=')) ?? '').slice(6)
 if (args[0] !== 'api') process.stdout.write('[]')
+else if (query.startsWith('query {')) process.stdout.write('{}')
 else if (query.trimStart().startsWith('mutation')) {
   fs.appendFileSync(process.env.FAKE_MUTATIONS, JSON.stringify({ query, args }) + '\\n')
   process.stdout.write(JSON.stringify({ data: { add: { item: { id: 'NEW' } }, set: { clientMutationId: null } } }))

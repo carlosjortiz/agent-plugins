@@ -21,6 +21,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board defer [12] [--title t] [--detail d]` | Puts work off for later: a step of this board (it leaves the board) or a new item. `detail` holds the context a later session needs. |
 | `board pending`, `board take 1289`, `board resolve 1289` | Lists the backlog in scope. `take` takes one item for this session: the item moves to todo, and a step for it joins the current group when that group has no step yet, else a new group named after the task. That group works for the task. `take` prints `took #1289 as #1290`. `resolve` marks one item done. |
 | `board delete 1289 [--any]` | Deletes a task for good, with its history: for one made by mistake, where `resolve` says it was done. Its GitHub issue stays as it is. `--any` finds it in any place, not only the session's. |
+| `board discard 1289 [--reason "<why>"] [--any]` | Ends a task that won't be done: it leaves the board's columns and keeps its reason. Its issue, pull request and worktree stay as they are. `board stage 1289 <stage>` brings it back. |
 | `board automation new --prompt "<text>" --at "09:00" [--every once\|hour\|day\|weekdays\|week] [--title t] [--cwd <dir>] [--model opus] [--notify false] [--silent true] [--browser true]` | Makes an automation: a prompt an agent runs by itself in that folder. herdr starts it and shows its answers (the Automations view), with a notification when one is ready unless `--notify false`. `--silent`: its answer waits for nobody unless it failed or needs the person. `--browser`: it uses Zen, so one such run goes at a time. |
 | `board automation list`, `edit 14`, `pause 14`, `resume 14`, `delete 14`, `review <run> [--undo]` | Lists and changes automations (`edit` takes the flags of `new`); `review` marks a run's answer as read. |
 | `board automations` | Every automation and run as JSON. A run's answer is its session's last message, caught by the `Stop` hook; the agent ends it with `AUTOMATION: done`, `needs-you` or `failed` (lib/automations.js). |
@@ -35,7 +36,7 @@ The session comes from `$CLAUDE_CODE_SESSION_ID`, or `--session <id>`. `board he
 | `board view --cwd <dir> [--terminal <id>]` | Prints a session's board, the backlog in scope and the folder's sessions as JSON (the anchor's session search and the Changes panel read it). |
 | `board agents --cwd <dir>...` | Prints the place's tasks (done ones for a week) and its open Claude sessions, each with the task it works on, as JSON (the anchor tab's board). Each task has `steps: { done, total }`, counted over every group that works for it. Starts `board refresh-tasks` in the background at most once a minute. |
 | `board serve [--port 47913]` | Answers `/view` and `/agents` over HTTP on 127.0.0.1 with what those commands print, and `/wait?since=<version>`, a long poll that ends when the board changes. See [The server](#the-server). |
-| `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. A pull request merged for a task taken in a linked worktree runs `onMerged` (below). Then it mirrors the moved tasks to their GitHub projects (below). |
+| `board refresh-tasks` | Asks gh and git where each open task stands: an open pull request puts it in review, a merged one in done, and so does a worktree branch merged into its base without one. An issue closed with no pull request, or with its pull request closed too, ends the task: closed as completed in done, as not planned or a duplicate in discarded. A pull request closed while its issue is open moves nothing: the anchor's card asks. A pull request merged for a task taken in a linked worktree runs `onMerged` (below). Then it mirrors the moved tasks to their GitHub projects (below). |
 | `board session-delete <id> --cwd <dir>` | Deletes a closed Claude session's transcript and board. |
 
 Phases: `planning`, `researching`, `coding`, `testing`, `reviewing`, `documenting`, `waiting`.
@@ -58,7 +59,7 @@ Everything lives under `~/.agent-board/`, or under `$AGENT_BOARD_HOME` when it i
 - `cache/`: titles read from Claude's transcripts, so each transcript is read once, the time of the last `refresh-tasks`, and the merged tasks whose `onMerged` has not succeeded yet.
 - `config.json` (optional): `{ "onMerged": ["node", "<script>"] }`, a command `refresh-tasks` runs when the pull request of a task taken in a linked worktree merges: `<command> <session folder> --task <id> --branch <branch> --pr <number>`. A run that exits non-zero is tried again at every refresh, for a week. herdr's `scripts/worktree-close.mjs` is one: it closes the worktree's space and removes the checkout.
 
-`board view` deletes a session untouched for 30 days, with its groups and steps, and a task done over 30 days ago.
+`board view` deletes a session untouched for 30 days, with its groups and steps, and a task done or discarded over 30 days ago.
 
 To read a task's stage history, run this from the `board` folder:
 
@@ -87,6 +88,7 @@ The herdr mods start it in herdr-core as the terminal `board-server` (`hc run --
 ```
 defer ─▶ backlog ─take─▶ todo ─first edit──▶ progress ─PR open─▶ review ─PR merged─▶ done
             issue branch ─gate─┘                │ pause --reason / resume        (or the worktree branch merged into its base)
+any of them ─discard, or its issue closed as not planned─▶ discarded ─stage─▶ back
 ```
 
 A task in todo moves to progress at its session's first edit or shell command (other than `board`), or when a step of it starts. Each stage change adds a row to `task_events`. The anchor tab shows every stage, and above it the open agents that work on no task.
@@ -120,6 +122,7 @@ node --test test/*.test.mjs
 One way, board to GitHub (`lib/mirror.js`): a task linked to an issue sets that issue's project item to its
 column, adding the issue to the project when it is not there. The project comes from `.wade/tasks.json`
 (`project`, nearest first) or the first `.wade/devspace.config.json` above the task's folder; the column map
-from `.wade/tasks.json`: `sync: { field, stages: { backlog, todo, progress, review, done } }`. `refresh-tasks`
+from `.wade/tasks.json`: `sync: { field, stages: { backlog, todo, progress, review, done, discarded } }`;
+a stage it leaves out sends nothing. `refresh-tasks`
 sends each task whose stage moved since it was last sent (`mirrored`), and a stage change of an issue's task
 starts a refresh right away. What changes on GitHub stays there; tasks with no issue stay on the board.

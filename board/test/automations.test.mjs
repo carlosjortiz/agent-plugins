@@ -143,7 +143,7 @@ test('a store of schema 6 keeps its tasks and gets the automations', () => {
   const w = world()
   const id = /as #(\d+)/.exec(board(w, ['defer', '--title', 'Kept', '--session', 's1']).out)[1]
   const db = new DatabaseSync(path.join(w.store, 'board.db'))
-  db.exec('DROP TABLE runs; DROP TABLE automations; ALTER TABLE tasks ADD COLUMN schedule TEXT; ALTER TABLE tasks ADD COLUMN run TEXT; PRAGMA user_version = 6')
+  db.exec('ALTER TABLE tasks DROP COLUMN issue_state; ALTER TABLE tasks DROP COLUMN discard_reason; DROP TABLE runs; DROP TABLE automations; ALTER TABLE tasks ADD COLUMN schedule TEXT; ALTER TABLE tasks ADD COLUMN run TEXT; PRAGMA user_version = 6')
   db.close()
   assert.match(board(w, ['tasks', '--session', 's1']).out, new RegExp('#' + id + ' \\[backlog\\] Kept'))
   make(w, '--at', '09:00')
@@ -165,7 +165,7 @@ test('a store of schema 7 keeps its automations, which go on notifying', () => {
   const w = world()
   const id = make(w, '--at', '09:00', '--every', 'day')
   const db = new DatabaseSync(path.join(w.store, 'board.db'))
-  db.exec('ALTER TABLE automations DROP COLUMN notify; ALTER TABLE runs DROP COLUMN notify; PRAGMA user_version = 7')
+  db.exec('ALTER TABLE tasks DROP COLUMN issue_state; ALTER TABLE tasks DROP COLUMN discard_reason; ALTER TABLE automations DROP COLUMN notify; ALTER TABLE runs DROP COLUMN notify; PRAGMA user_version = 7')
   db.close()
   assert.deepEqual(all(w).automations.map((a) => [a.id, a.notify]), [[id, true]])
 })

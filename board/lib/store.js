@@ -49,7 +49,7 @@ export function writeJson(file, value) {
 
 // ---------- the database ----------
 
-const SCHEMA = 8
+const SCHEMA = 9
 // Tasks, requests and steps. Every id is a number from meta's next_id, so a number names one thing.
 const WORK = `
 CREATE TABLE tasks (
@@ -58,7 +58,8 @@ CREATE TABLE tasks (
   origin_session TEXT, origin_cwd TEXT NOT NULL, origin_home TEXT, origin_name TEXT,
   session_id TEXT, session_cwd TEXT, session_at INTEGER,
   repo TEXT, branch TEXT, base TEXT, base_sha TEXT, web TEXT,
-  issue INTEGER, pr_number INTEGER, pr_url TEXT, pr_state TEXT, pause_reason TEXT, pause_at INTEGER, start_on TEXT, mirrored TEXT
+  issue INTEGER, pr_number INTEGER, pr_url TEXT, pr_state TEXT, pause_reason TEXT, pause_at INTEGER, start_on TEXT, mirrored TEXT,
+  issue_state TEXT, discard_reason TEXT
 );
 CREATE INDEX tasks_session ON tasks (session_id);
 CREATE TABLE task_events (
@@ -147,6 +148,7 @@ function setUp(db) {
         if (version === 6) for (const column of ['schedule', 'run']) db.exec('ALTER TABLE tasks DROP COLUMN ' + column)
       }
       if (version > 0 && version < 7) db.exec(AUTOMATION_TABLES)
+      if (version > 1 && version < 9) for (const column of ['issue_state', 'discard_reason']) db.exec('ALTER TABLE tasks ADD COLUMN ' + column + ' TEXT')
       if (version === 7) for (const table of ['automations', 'runs']) db.exec('ALTER TABLE ' + table + ' ADD COLUMN notify INTEGER NOT NULL DEFAULT 1')
       // The tasks from before the mirror stand where they are: only a later move goes to GitHub.
       if (version > 0 && version < 5) db.exec('UPDATE tasks SET mirrored = stage')
@@ -168,8 +170,8 @@ function numberTasks(db) {
   db.exec('CREATE TEMP TABLE task_numbers (old TEXT PRIMARY KEY, new INTEGER NOT NULL)')
   const number = db.prepare('INSERT INTO task_numbers (old, new) VALUES (?, ?)')
   for (const { id } of db.prepare('SELECT id FROM old_tasks ORDER BY created_at, id').all()) number.run(id, Number(nextId(db)))
-  // Schema 2's columns: start_on and mirrored came later.
-  const taskColumns = TASK.slice(1).map(([column]) => column).filter((column) => !['start_on', 'mirrored'].includes(column)).join(', ')
+  // Schema 2's columns: the others came later.
+  const taskColumns = TASK.slice(1).map(([column]) => column).filter((column) => !['start_on', 'mirrored', 'issue_state', 'discard_reason'].includes(column)).join(', ')
   db.exec('INSERT INTO tasks (id, ' + taskColumns + ') SELECT n.new, ' + taskColumns + ' FROM old_tasks t JOIN task_numbers n ON n.old = t.id')
   db.exec('INSERT INTO task_events (task_id, at, from_stage, to_stage, by) SELECT n.new, e.at, e.from_stage, e.to_stage, e.by FROM old_task_events e JOIN task_numbers n ON n.old = e.task_id ORDER BY e.rowid')
   db.exec('INSERT INTO requests (id, session_id, goal, created_at, task_id) SELECT r.id, r.session_id, r.goal, r.created_at, n.new FROM old_requests r LEFT JOIN task_numbers n ON n.old = r.task_id')
@@ -216,7 +218,7 @@ const TASK = [
   ['session_id', 'session.id'], ['session_cwd', 'session.cwd'], ['session_at', 'session.at'],
   ['repo'], ['branch'], ['base'], ['base_sha', 'baseSha'], ['web'], ['issue', 'issue.number'],
   ['pr_number', 'pr.number'], ['pr_url', 'pr.url'], ['pr_state', 'pr.state'], ['pause_reason', 'pause.reason'], ['pause_at', 'pause.at'],
-  ['start_on', 'startOn'], ['mirrored'],
+  ['start_on', 'startOn'], ['mirrored'], ['issue_state', 'issue.state'], ['discard_reason', 'discard.reason'],
 ]
 
 function fromRow(columns, row) {
@@ -356,7 +358,7 @@ export function taskHistory(db, id) {
   return db.prepare('SELECT at, from_stage AS "from", to_stage AS "to", by FROM task_events WHERE task_id = ? ORDER BY at, rowid').all(Number(id)).map((r) => ({ ...r }))
 }
 
-// Delete the sessions untouched since `before` (with their boards) and the tasks done before it.
+// Delete the sessions untouched since `before` (with their boards) and the tasks that ended (done or discarded) before it.
 // Reads first, so a reader with nothing to delete writes nothing.
 export function prune(db, before) {
   const old = db.prepare('SELECT EXISTS (SELECT 1 FROM sessions WHERE updated_at < ?) OR EXISTS (SELECT 1 FROM tasks WHERE done_at < ?) AS old').get(before, before).old
