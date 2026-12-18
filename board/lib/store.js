@@ -49,7 +49,7 @@ export function writeJson(file, value) {
 
 // ---------- the database ----------
 
-const SCHEMA = 9
+const SCHEMA = 10
 // Tasks, requests and steps. Every id is a number from meta's next_id, so a number names one thing.
 const WORK = `
 CREATE TABLE tasks (
@@ -90,7 +90,7 @@ const AUTOMATION_TABLES = `
 CREATE TABLE automations (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, cwd TEXT NOT NULL, at INTEGER, every TEXT,
   agent TEXT, agent_run TEXT, model TEXT, silent INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 1, browser INTEGER NOT NULL DEFAULT 0,
-  paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+  keep_open INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
 );
 CREATE TABLE runs (
   id INTEGER PRIMARY KEY, automation_id INTEGER NOT NULL REFERENCES automations (id) ON DELETE CASCADE,
@@ -150,6 +150,7 @@ function setUp(db) {
       if (version > 0 && version < 7) db.exec(AUTOMATION_TABLES)
       if (version > 1 && version < 9) for (const column of ['issue_state', 'discard_reason']) db.exec('ALTER TABLE tasks ADD COLUMN ' + column + ' TEXT')
       if (version === 7) for (const table of ['automations', 'runs']) db.exec('ALTER TABLE ' + table + ' ADD COLUMN notify INTEGER NOT NULL DEFAULT 1')
+      if (version >= 7 && version < 10) db.exec('ALTER TABLE automations ADD COLUMN keep_open INTEGER NOT NULL DEFAULT 0')
       // The tasks from before the mirror stand where they are: only a later move goes to GitHub.
       if (version > 0 && version < 5) db.exec('UPDATE tasks SET mirrored = stage')
       db.exec('PRAGMA user_version = ' + SCHEMA)

@@ -24,6 +24,7 @@
 // An automation is a prompt an agent runs by itself, once or repeated; herdr starts it and keeps its answers:
 //   board automation new --prompt "<text>" --at "09:00"|"2026-12-17 09:00" [--every once|hour|day|weekdays|week]
 //        [--title t] [--cwd <dir>] [--model opus] [--notify false] [--silent true] [--browser true]      (browser: it uses Zen)
+//        [--keep-open true]      (its session stays open when it is done; herdr closes it otherwise)
 //   board automation list | edit 14 [same flags] | pause 14 | resume 14 | delete 14 | review <run> [--undo]
 // For programs:
 //   board hook                      reads a Claude Code hook event on stdin
@@ -655,6 +656,7 @@ function automationsOf(root) {
 function automation(root, [verb, id, extra], flags) {
   const db = openStore(root)
   const given = { ...flags, ...(typeof flags.json === 'string' ? JSON.parse(flags.json) : {}) }
+  if (flags['keep-open'] !== undefined) given.keepOpen = flags['keep-open']
   const when = (a) => (a.paused ? 'paused' : a.at ? new Date(a.at).toLocaleString('sv').slice(0, 16) : 'no next time') + (a.every ? ', every ' + a.every : '')
   const line = (a) => '#' + a.id + ' ' + a.title + ' — ' + when(a)
   return writing(db, () => {

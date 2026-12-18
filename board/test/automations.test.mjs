@@ -113,6 +113,16 @@ test('a time whose run before is still open is skipped, and Zen is used by one r
   assert.equal(start(w, b).run.outcome, 'running')
 })
 
+test('an automation keeps its session open only when it says so', () => {
+  const w = world()
+  const closes = make(w, '--at', '2020-01-07 09:00')
+  const stays = make(w, '--at', '2020-01-07 09:00', '--keep-open', 'true')
+  const by = (id) => all(w).automations.find((a) => a.id === id).keepOpen
+  assert.deepEqual([by(closes), by(stays)], [false, true])
+  board(w, ['automation', 'edit', stays, '--json', JSON.stringify({ keepOpen: false })])
+  assert.equal(by(stays), false)
+})
+
 test('a paused automation does not start, and comes back at its next time', () => {
   const w = world()
   const id = make(w, '--at', '2020-01-07 09:00', '--every', 'day')
@@ -161,11 +171,11 @@ test('an automation notifies unless told not to, its runs take it along, and the
   assert.match(silent.prompt, /Nobody expects this answer/)
 })
 
-test('a store of schema 7 keeps its automations, which go on notifying', () => {
+test('a store of schema 7 keeps its automations, which go on notifying and close their sessions', () => {
   const w = world()
   const id = make(w, '--at', '09:00', '--every', 'day')
   const db = new DatabaseSync(path.join(w.store, 'board.db'))
-  db.exec('ALTER TABLE tasks DROP COLUMN issue_state; ALTER TABLE tasks DROP COLUMN discard_reason; ALTER TABLE automations DROP COLUMN notify; ALTER TABLE runs DROP COLUMN notify; PRAGMA user_version = 7')
+  db.exec('ALTER TABLE tasks DROP COLUMN issue_state; ALTER TABLE tasks DROP COLUMN discard_reason; ALTER TABLE automations DROP COLUMN notify; ALTER TABLE automations DROP COLUMN keep_open; ALTER TABLE runs DROP COLUMN notify; PRAGMA user_version = 7')
   db.close()
-  assert.deepEqual(all(w).automations.map((a) => [a.id, a.notify]), [[id, true]])
+  assert.deepEqual(all(w).automations.map((a) => [a.id, a.notify, a.keepOpen]), [[id, true, false]])
 })

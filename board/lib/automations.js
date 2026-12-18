@@ -2,12 +2,14 @@
 // person to read. herdr starts them (herdr-config's my-brand and scripts/automations.mjs) and shows them
 // (its Automations view); the board keeps them and, through Claude Code's hooks, catches how each run ends.
 //
-//   Automation = { id, title, prompt, cwd, at?, every?, agent?, agentRun?, model?, silent, notify, browser, paused, createdAt }
+//   Automation = { id, title, prompt, cwd, at?, every?, agent?, agentRun?, model?, silent, notify, browser, keepOpen, paused, createdAt }
 //     at: its next time; none once a one-time automation ran. every: EVERY, none for once.
 //     silent: its answer waits for nobody, unless the run failed or needs the person.
 //     notify: the person is told when an answer that waits for them is ready (one that failed or needs
 //     them is always told).
 //     browser: it uses the shared Zen window, so it waits while another such run is under way.
+//     keepOpen: its session stays open when the run is done, for the person to go on with the agent;
+//     otherwise herdr closes it then (its answer is kept here).
 //   Run = { id, automationId, dueAt, startedAt, endedAt?, outcome, declared, silent, notify, reviewedAt?, sessionId?, tab?, result?, note? }
 //     outcome: OUTCOMES. declared: the agent said how it ended (MARK), else it is taken as done and waits
 //     for the person whatever `silent` says. A run's answer follows its session until it is reviewed:
@@ -93,9 +95,9 @@ export function waits(run) {
 
 // ---------- the tables ----------
 
-const AUTOMATION = { id: 'id', title: 'title', prompt: 'prompt', cwd: 'cwd', at: 'at', every: 'every', agent: 'agent', agentRun: 'agent_run', model: 'model', silent: 'silent', notify: 'notify', browser: 'browser', paused: 'paused', createdAt: 'created_at' }
+const AUTOMATION = { id: 'id', title: 'title', prompt: 'prompt', cwd: 'cwd', at: 'at', every: 'every', agent: 'agent', agentRun: 'agent_run', model: 'model', silent: 'silent', notify: 'notify', browser: 'browser', keepOpen: 'keep_open', paused: 'paused', createdAt: 'created_at' }
 const RUN = { id: 'id', automationId: 'automation_id', dueAt: 'due_at', startedAt: 'started_at', endedAt: 'ended_at', outcome: 'outcome', declared: 'declared', silent: 'silent', notify: 'notify', reviewedAt: 'reviewed_at', sessionId: 'session_id', tab: 'tab', result: 'result', note: 'note' }
-const FLAGS = new Set(['silent', 'notify', 'browser', 'paused', 'declared'])
+const FLAGS = new Set(['silent', 'notify', 'browser', 'keepOpen', 'paused', 'declared'])
 const IDS = new Set(['id', 'automationId'])
 
 function read(fields, row) {
@@ -154,7 +156,7 @@ function checked(item, fields, now) {
     next.at = timeOf(fields.at, now)
     if (next.at === null) throw new Error('at must be a time, like "09:00" or "2026-12-17 09:00"')
   }
-  for (const key of ['silent', 'notify', 'browser', 'paused']) if (fields[key] !== undefined) next[key] = fields[key] === true || fields[key] === 'true'
+  for (const key of ['silent', 'notify', 'browser', 'keepOpen', 'paused']) if (fields[key] !== undefined) next[key] = fields[key] === true || fields[key] === 'true'
   if (!next.prompt) throw new Error('an automation needs a prompt')
   if (!next.cwd) throw new Error('an automation needs a folder (cwd)')
   next.title ||= next.prompt.split(/\r?\n/)[0].slice(0, 60)
@@ -162,7 +164,7 @@ function checked(item, fields, now) {
 }
 
 export function newAutomation(db, fields, now = Date.now()) {
-  const item = checked({ silent: false, notify: true, browser: false, paused: false, createdAt: now }, fields, now)
+  const item = checked({ silent: false, notify: true, browser: false, keepOpen: false, paused: false, createdAt: now }, fields, now)
   if (!item.at) throw new Error('an automation needs when: --at "09:00" or --at "2026-12-17 09:00"')
   item.id = nextId(db)
   write(db, 'automations', AUTOMATION, item)
