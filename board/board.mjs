@@ -50,6 +50,7 @@ import {
 } from './lib/store.js'
 import { branchInfo, diffFiles, homeOf, mergedInto, repoOf, webOf, workingCopy } from './lib/git.js'
 import { deleteSession, runningSessions, sessionsHere } from './lib/sessions.js'
+import { otherAgentSessions } from './lib/agent-sessions.js'
 import { startsWork } from './lib/work.js'
 import { mirrorTasks } from './lib/mirror.js'
 import { DEFAULT_PORT, serve } from './lib/server.js'
@@ -388,7 +389,11 @@ export function view(root, cwd, terminal) {
       isOpen: running.has(it.origin.sessionId),
       terminal: running.has(it.origin.sessionId) ? byId.get(it.origin.sessionId)?.terminal ?? null : null,
     })),
-    sessions: sessions.map((s) => ({ ...s, terminal: byId.get(s.id)?.terminal ?? null, done: counts.get(s.id)?.done ?? 0, total: counts.get(s.id)?.total ?? 0 })),
+    // Claude's sessions, with their boards, then the other agents' (Codex, Copilot, pi), which have none.
+    sessions: [
+      ...sessions.map((s) => ({ ...s, agent: 'claude', resume: ['--resume', s.id], terminal: byId.get(s.id)?.terminal ?? null, done: counts.get(s.id)?.done ?? 0, total: counts.get(s.id)?.total ?? 0 })),
+      ...otherAgentSessions(cwd).map((s) => ({ ...s, terminal: null, done: 0, total: 0 })),
+    ],
   }
 }
 

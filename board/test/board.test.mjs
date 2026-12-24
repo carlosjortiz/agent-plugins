@@ -14,7 +14,8 @@ const CLI = fileURLToPath(new URL('../board.mjs', import.meta.url))
 // A fresh world per test: a board store, a Claude config folder, and a project folder that is a git repo.
 function world() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'board-test-'))
-  const w = { base, store: path.join(base, 'store'), claude: path.join(base, 'claude'), project: path.join(base, 'project') }
+  const w = { base, store: path.join(base, 'store'), claude: path.join(base, 'claude'), project: path.join(base, 'project'),
+    codex: path.join(base, 'codex'), copilot: path.join(base, 'copilot'), pi: path.join(base, 'pi') }
   fs.mkdirSync(w.project, { recursive: true })
   execFileSync('git', ['init', '-q'], { cwd: w.project })
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: w.project })
@@ -22,7 +23,7 @@ function world() {
 }
 
 function board(w, args, { session = 's1', input, terminal = 't1' } = {}) {
-  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, HC_TERMINAL_ID: terminal, CLAUDE_CODE_SESSION_ID: session, CLAUDECODE: '1', AGENT_BOARD_NO_REFRESH: '1' }
+  const env = { ...process.env, AGENT_BOARD_HOME: w.store, CLAUDE_CONFIG_DIR: w.claude, CODEX_HOME: w.codex, COPILOT_HOME: w.copilot, PI_CODING_AGENT_DIR: w.pi, HC_TERMINAL_ID: terminal, CLAUDE_CODE_SESSION_ID: session, CLAUDECODE: '1', AGENT_BOARD_NO_REFRESH: '1' }
   try {
     return { code: 0, out: execFileSync(process.execPath, [CLI, ...args], { cwd: w.project, env, input, encoding: 'utf8' }) }
   } catch (error) {
@@ -542,6 +543,54 @@ test('the view finds this session by the focused terminal, with pending items an
 
   // A terminal with no running agent session has no current board.
   assert.equal(JSON.parse(board(w, ['view', '--cwd', w.project, '--terminal', 't2']).out).current, null)
+})
+
+test('the view lists the folder\'s Codex, Copilot and pi sessions too, each with how to resume it', () => {
+  const w = world()
+  const jsonl = (file, lines) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+  }
+  const codexMeta = (id, cwd, source) => ({ type: 'session_meta', payload: { id, cwd, source, timestamp: '2026-05-01T00:00:00Z' } })
+  const asked = (message) => ({ type: 'event_msg', payload: { type: 'user_message', message } })
+  jsonl(path.join(w.codex, 'sessions', '2026', '05', '01', 'rollout-a.jsonl'), [codexMeta('cx-1', w.project, 'cli'), asked('Fix the build')])
+  jsonl(path.join(w.codex, 'sessions', '2026', '05', '01', 'rollout-b.jsonl'), [codexMeta('cx-exec', w.project, 'exec'), asked('scripted')])
+  jsonl(path.join(w.codex, 'sessions', '2026', '05', '02', 'rollout-c.jsonl'), [codexMeta('cx-else', path.join(w.base, 'other'), 'cli'), asked('elsewhere')])
+  jsonl(path.join(w.codex, 'sessions', '2026', '05', '02', 'rollout-d.jsonl'), [codexMeta('cx-quiet', w.project, 'cli')])
+
+  const state = (id, cwd, name, extra = []) => {
+    const dir = path.join(w.copilot, 'session-state', id)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'workspace.yaml'), [`id: ${id}`, `cwd: ${cwd}`, `name: ${name}`, 'created_at: 2026-06-01T00:00:00.000Z', 'updated_at: 2026-06-01T00:05:00.000Z', ''].join('\n'))
+    for (const f of extra) fs.writeFileSync(path.join(dir, f), '')
+  }
+  state('cp-1', w.project, "'It''s the copilot one'")
+  state('cp-live', w.project, 'Live copilot', [`inuse.${process.pid}.lock`])
+  state('cp-else', path.join(w.base, 'other'), 'Elsewhere')
+
+  const piDir = path.join(w.pi, 'sessions', `--${w.project.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`)
+  const piHead = (id) => ({ type: 'session', version: 3, id, timestamp: '2026-07-01T00:00:00Z', cwd: w.project })
+  const piSays = (text) => ({ type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } })
+  jsonl(path.join(piDir, '2026-07-01_pi-1.jsonl'), [piHead('pi-1'), piSays('Plan the release')])
+  jsonl(path.join(piDir, '2026-07-01_pi-2.jsonl'), [piHead('pi-2'), piSays('first words'), { type: 'session_info', name: 'Named by me' }])
+  jsonl(path.join(piDir, '2026-07-01_pi-3.jsonl'), [piHead('pi-3')])
+
+  const v = JSON.parse(board(w, ['view', '--cwd', w.project]).out)
+  const by = Object.fromEntries(v.sessions.map((s) => [s.id, s]))
+  assert.deepEqual(Object.keys(by).sort(), ['cp-1', 'cp-live', 'cx-1', 'pi-1', 'pi-2'])
+  assert.deepEqual([by['cx-1'].agent, by['cx-1'].name, by['cx-1'].resume, by['cx-1'].running], ['codex', 'Fix the build', ['resume', 'cx-1'], null])
+  assert.deepEqual([by['cp-1'].agent, by['cp-1'].name, by['cp-1'].resume, by['cp-1'].running], ['copilot', "It's the copilot one", ['--resume=cp-1'], null])
+  assert.equal(by['cp-1'].mtimeMs, Date.parse('2026-06-01T00:05:00.000Z'))
+  assert.ok(by['cp-live'].running)
+  assert.deepEqual([by['pi-1'].agent, by['pi-1'].name, by['pi-1'].resume], ['pi', 'Plan the release', ['--session', 'pi-1']])
+  assert.equal(by['pi-2'].name, 'Named by me')
+})
+
+test('a Claude session in the view says its agent and how to resume it', () => {
+  const w = world()
+  transcript(w, w.project, 'c1', [{ type: 'mode', timestamp: '2026-03-01T00:00:00Z', entrypoint: 'cli' }, { type: 'user' }, { type: 'custom-title', customTitle: 'Claude work' }])
+  const [s] = JSON.parse(board(w, ['view', '--cwd', w.project]).out).sessions
+  assert.deepEqual([s.agent, s.resume], ['claude', ['--resume', 'c1']])
 })
 
 test('session-delete removes a closed session and its board, and refuses a running one', () => {
