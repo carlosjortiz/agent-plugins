@@ -10,7 +10,7 @@ automata is not installed from a marketplace. A launcher starts Claude Code with
 claude --plugin-dir <path to automata>
 ```
 
-Every command in this guide takes the `aa:` prefix, such as `/aa:setup`. Loading the plugin changes nothing until you type a command. No skill loads from your words alone: you type its command, or `/aa:mode` runs it for you.
+Every command in this guide takes the `aa:` prefix, such as `/aa:setup`. Only `/aa:mode` can load without you typing it: Claude can invoke it, for example when another session sends it a kickoff. No other skill loads from your words alone: you type its command, or `/aa:mode` runs it for you.
 
 ## Pick your models
 

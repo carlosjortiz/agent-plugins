@@ -14,7 +14,7 @@ automata is not installed from a marketplace. A launcher starts Claude Code with
 claude --plugin-dir <path to automata>
 ```
 
-Loading the plugin changes nothing until you type a command. Every skill is user-invoked only (`disable-model-invocation: true`), so no skill loads from your words alone.
+Every skill except `mode` is user-invoked only (`disable-model-invocation: true`), so it never loads from your words alone. Claude can invoke `mode` itself, for example when another session sends it a kickoff. Its description is in context in every session, and its full text loads only when it runs.
 
 ## Get started
 

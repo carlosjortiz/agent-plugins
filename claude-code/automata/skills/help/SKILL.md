@@ -39,7 +39,7 @@ When the model file is missing and it matters, ask whether the user wants to pic
 2. Run [`/aa:setup`](../setup/SKILL.md). It asks for a reasoning budget, maps a model to each role, and writes [`<aa>/config/models.md`](../../config/models.md). Skills read that file each time they pick a model. Then it offers once each to generate a verification skill and a formal verification skill for the project, unless the project already has one.
 3. Start a real task with `/aa:mode`, a goal, and a check that can pass or fail.
 
-Loading the plugin changes nothing until the user invokes a skill. No skill loads from the user's words: each runs when the user types it. The [README](../../README.md) and [guide page 1](../../docs/guide/01-setup.md) have the details. Offer to word their first prompt with them, per [`references/prompting.md`](references/prompting.md).
+Only `mode` can be invoked by Claude. No other skill loads from the user's words: each runs when the user types it. The [README](../../README.md) and [guide page 1](../../docs/guide/01-setup.md) have the details. Offer to word their first prompt with them, per [`references/prompting.md`](references/prompting.md).
 
 If cost is the worry, say where the tokens go and how to spend fewer. automata spends extra tokens on subagents and review panels. Rerun `/aa:setup` and pick a smaller budget or cheaper models. A role set to `inherit` runs on the session's model, which saves tokens when the session runs on a cheaper model. A shorter panel list runs fewer subagents, one for each entry. Save `/aa:mode` for work that needs rigor.
 
@@ -134,7 +134,7 @@ Principles are one-rule skills that `/aa:mode` reads and cites in its replies. T
 | A question got treated as the next step of the last task | Say "new task", or say the turn doesn't need the mode. |
 | A new model choice had no effect | Skills read `config/models.md` when they pick a model, so subagents already running keep theirs. Start the step again. |
 | Runs cost more than expected | See the cost paragraph under Get set up. |
-| A skill didn't load on its own | No skill loads from the user's words. Each loads when the user types it or when `/aa:mode` runs it, and it doesn't run every skill. |
+| A skill didn't load on its own | Only `mode` can be invoked by Claude. Every other skill loads when the user types it or when `/aa:mode` runs it, and it doesn't run every skill. |
 | Parallel agents overwrote each other | Give each agent its own worktree, with `isolation: "worktree"` on its `Agent` call. |
 | An overnight run moved but finished nothing | `/loop` needs a check that can pass or fail, not a duration. See [guide page 7](../../docs/guide/07-overnight.md). |
 | The reply claims success from a green build | Ask for the real command, flow, stored value, or profile. That's the prove-it-works principle. |
