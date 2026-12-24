@@ -73,6 +73,20 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 - **Encode Lessons in Structure.** You catch yourself writing the same instruction a second time. Encode it as a lint, metadata flag, runtime check, or script instead of more text.
 
+## Kickoff
+
+An entry skill analyzes an issue or opens a session, then hands the work here. It writes the `/aa:mode` message with these parts in this order, one short paragraph each, empty ones dropped:
+
+- **Goal.** What is wanted, in one or two sentences, with the issue or story number.
+- **Done.** A check that can pass or fail. Acceptance criteria go in verbatim.
+- **Read first.** The issue and the absolute paths of the documents the work depends on.
+- **Constraints.** What must not change, external dependencies, and what is out of scope.
+- **Pauses.** Each point where the run stops and waits for the operator, such as "before verifying" or "before opening the PR". With no Pauses part, the run does not stop before the PR is open.
+
+A message typed by hand needs none of this structure. A missing part is not given. It is never a reason to ask before starting.
+
+A pause the kickoff names is the operator's gate. Stop there, report what is done and what comes next, and wait, even where Autonomy says to proceed. Pass the pauses on to every agent whose work reaches one.
+
 ## Autonomy
 
 **Just do it.** Use any MCP tool. Reversible work and external actions (team chat, ticket updates, kicking off evals) proceed without asking.
