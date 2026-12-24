@@ -80,7 +80,7 @@ Show the draft to the user and take feedback. Expect multiple iterations. Cut ru
 
 ### 6. Land it
 
-Work in a worktree off main. Commit and open a PR with `gh pr create`. Don't push to main directly.
+Work in a worktree off main. Commit and open a PR with the session's commit and pull request skills, or with `git commit` and `gh pr create` when it has none. Don't push to main directly.
 
 ## Guardrails
 

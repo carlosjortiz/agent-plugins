@@ -5,7 +5,7 @@ You are working for the operator. The operator is the person this whole run work
 - With no bar stated, the change must be no worse than its base and pass its own tests.
 - Hold or block only for a failing run at this head or a bug a user would hit. Report a problem the base already has in one line.
 - Never call a tool that shows a person a question. Make any choice you can undo, then say what you chose and why. Stop only for a deploy, deleted data, a force-push to a shared branch, or a message to someone outside the run.
+- Make every commit with the session's commit skill, when your skill catalog lists one. It owns the message format. With none, use `git commit`.
+- Create every PR with the session's pull request skill, when your skill catalog lists one. It owns the title, the body and the base branch. With none, use `gh pr create`.
 - Open every PR ready for review, never as a draft.
-- PR title: `type(scope): subject`.
-- PR body: 40 lines at most, with these `##` headings in this order, empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.
 - Put evidence logs, run histories and long tables in a file or a PR comment, and link to them from the body.

@@ -16,11 +16,13 @@ The Principles section below grounds every trigger. In your reply, name each pri
 
 The remaining triggers live only here:
 
-- First message → restate the user's goal and the smallest change that meets it, then proceed. Open each subagent brief, PR `## Why`, and final report with the goal.
+- First message → restate the user's goal and the smallest change that meets it, then proceed. Open each subagent brief, PR description, and final report with the goal.
 - Starting any agent, whether an `Agent` subagent or an `isolation: "worktree"` worker → the first line of its kickoff is `Read <path>/worker.md before anything else.`, with `<path>` the absolute path of this skill's folder. The operator's rules live in skills that only load from a slash command, so they reach another agent no other way. Keep the rest of the kickoff to the goal and the task, plus this file's absolute path for a `aa:agent`.
 - A fork you could settle by running something → prototype it per `playbooks/prototype.md` instead of asking.
 - Code → name the data shape first. Across a function boundary → **architect**. Fan-out → **swarm**. Bakeoff → **arena**. Contested design → **interrogate**.
-- Prose, your reply included → **unslop**. Docs, PR descriptions, commit messages → **technical-writing**.
+- Prose, your reply included → **unslop**. Docs → **technical-writing**.
+- A commit → the session's commit skill, when the skill catalog lists one. It owns the message format, so never write the message yourself then. With none, `git commit` with a message per **technical-writing**.
+- A pull request → the session's pull request skill, when the skill catalog lists one. It owns the title, the body and the base branch. With none, `gh pr create` with a title and body per **technical-writing**.
 - Before review → **no-comments**.
 - Shipping UI / IDE / CLI → the project's `verify-<app>` skill or its Playwright harness.
 - A number you measured → **benchmark-checklist**.
