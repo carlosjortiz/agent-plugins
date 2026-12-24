@@ -1,56 +1,49 @@
-# pstack
+# automata
 
-i'm [poteto](https://x.com/poteto). i'm not a president or ceo, but i've worked with millions of lines of code at Meta, Netflix, and Cursor. i'm also on the react core team where i help build and maintain react compiler.
+automata is a Claude Code plugin of engineering workflow skills. Its plugin id is `aa`, so every command is `/aa:<skill>`, such as `/aa:mode`, `/aa:setup` and `/aa:help`.
 
-there's a growing sense that ai writes too much slop code. i agree. i don't want to ship like a team of twenty slop artists. throughput without quality is not a goal i aspire to. if you want to go fast, go deep first. 
+automata is a fork of [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan (MIT), which was written for the Cursor editor. automata runs in Claude Code. [`UPSTREAM.md`](./UPSTREAM.md) records the upstream version and how to pull changes. [`docs/upstream-translation.md`](./docs/upstream-translation.md) maps Cursor names to Claude Code names for porting. [`docs/removed-upstream.md`](./docs/removed-upstream.md) lists what the port removed.
 
-**pstack is my answer.** these are the same skills i use every day to ship high quality code at Cursor. this turns cursor into a real engineering team. the goal is not to maximize loc, in fact it's the opposite. pstack helps you write less, but higher quality code.
+The goal is less code of higher quality. An agent that verifies its own work can run alone, and several can run in parallel.
 
-**pstack gives you fearless parallelism.** when you can go deep on one agent and trust it to write good, verifiable code, you can truly parallelize with confidence. start multiple agents up with `aa:mode` and trust that they'll apply rigorous engineering principles to their work.
+## Load
 
-**cursor gives you the best of all worlds.** every frontier model has its strengths and weaknesses. use any model with pstack. in fact, many of my skills use multi-model workflows to take advantage of each model's unique strengths.
-
-fork it. improve it. make it yours. PRs are welcome! 
-
-## install
+automata is not installed from a marketplace. A launcher starts Claude Code with `--plugin-dir`, in every folder:
 
 ```bash
-/add-plugin pstack
+claude --plugin-dir <path to automata>
 ```
 
-in claude code:
+Loading the plugin changes nothing until you type a command. Every skill is user-invoked only (`disable-model-invocation: true`), so no skill loads from your words alone.
 
-```bash
-/plugin marketplace add cursor/plugins
-/plugin install pstack@cursor-plugins
-```
+## Get started
 
-claude code leaves auto-update off for third-party marketplaces, so pstack stays on the version you installed. to turn it on, run `/plugin`, open the **marketplaces** tab, select `cursor-plugins`, and choose **enable auto-update**. to update once by hand, run `claude plugin update pstack@cursor-plugins`.
+1. Run [`/aa:setup`](./skills/setup/SKILL.md). Pick a reasoning budget and the model for each role. It writes [`config/models.md`](./config/models.md).
+2. Use [`/aa:mode`](./skills/mode/SKILL.md) for any task that needs rigor.
 
-automata's skills are written natively for claude code: commands are `/aa:<skill>`, agents are `aa:<agent>`, and `/aa:setup` writes your model choices to [`config/models.md`](./config/models.md). [`docs/upstream-translation.md`](./docs/upstream-translation.md) maps cursor names for porting upstream pstack changes.
+The [guide](./docs/guide/README.md) walks through a first real task, from setup and prompting through verification and overnight runs. When you are stuck, or unsure which skill fits, ask [`/aa:help`](./skills/help/SKILL.md).
 
-claude code installs a generated copy of pstack, including this readme and the guide, from [`harness/pstack/`](https://github.com/cursor/plugins/tree/main/harness/pstack) at the repository root. after you change pstack, run `node scripts/generate-pstack-harness-trees.mjs` from the repository root and commit the result. ci fails while the generated copy is out of date.
+The other skills are situational. `/aa:mode` runs them when a step needs them.
 
-## get started
+## Models
 
-two steps:
+[`config/models.md`](./config/models.md) holds one line per role. Skills read it each time they pick a model. A role with no line, or a missing file, uses the skill's default. `/aa:setup` rewrites the file.
 
-1. run [`/aa:setup`](./skills/setup/SKILL.md), pick a reasoning budget, and choose which models you want.
-2. use [`/aa:mode`](./skills/mode/SKILL.md) whenever you're doing anything that requires rigor.
+- Claude models (`opus`, `sonnet`, `haiku`, `fable`) run as `Agent` subagents.
+- An entry `copilot:<id>` is an external seat: a model from another vendor. It runs in GitHub Copilot CLI, in a herdr terminal that is a child of the session. See [`external-seats.md`](./skills/mode/references/external-seats.md).
+- `inherit` runs the role on the session model.
 
-new here? the [pstack guide](./docs/guide/README.md) walks you through a first real task, from setup and prompting through verification and overnight runs. stuck, or unsure which skill fits? ask [`/aa:help`](./skills/help/SKILL.md).
+The defaults:
 
-that's it. the other skills are situational, and the mode skill uses them for you as needed. out of the box, code delegates (feature, refactoring, bug fix, perf, hillclimb), prose, and judgment go to opus 5.5 at xhigh, and no role runs above xhigh. outside a review panel, fable 5.2 runs only when you name it or after two opus 5.5 runs of the same brief fail. the default design panel is fable 5.2 / opus 5.5 / gpt 6.3 astra, and the review panel is opus 5.5 / gpt 6.3 astra / gpt 6.2 sol. the gpt seats run in github copilot cli, in herdr terminals. [`/aa:setup`](./skills/setup/SKILL.md) changes any of it.
+- Code (feature, refactoring, bug fix, perf, hillclimb), prose and judgment run on `opus` at `xhigh`. Trivial edits and swarm workers run on `opus` at `high`. No role runs above `xhigh`.
+- Design panels (`arena runners`) run `fable`, `opus` and `copilot:gpt-6.3-astra`, each at `high`.
+- Review panels (`interrogate reviewers`) run `opus`, `copilot:gpt-6.3-astra` and `copilot:gpt-6.2-sol`, each at `high`.
+- The two judge roles (`arena cross-judge`, `skill eval judge`) each hold a pool. One judge runs: the first entry from another vendor than the session.
+- Outside a panel, `fable` runs only when you name it for the task, when a role's line names it, or after two `opus xhigh` runs of the same brief fail their check.
 
-## usage
+## Usage
 
-use [`/aa:mode`](./skills/mode/SKILL.md) at the start of a task. it reads your request, picks from a set of playbooks, and runs the other skills as the steps need them.
-
-pick `/aa:mode` from the `/` menu before you type your task, so cursor attaches the skill to the message.
-
-### just use [`/aa:mode`](./skills/mode/SKILL.md)
-
-this skill is the main shortcut. i use it whenever i need the agent to do rigorous engineering work. it comes with twenty-two playbooks:
+Type `/aa:mode` followed by the task. It reads the request, matches one of twenty-two playbooks in [`skills/mode/playbooks/`](./skills/mode/playbooks/), and runs the other skills as the steps need them.
 
 ```
 /aa:mode this pr has a subtle bug where the scroll drifts every 750ms even when idle. repro
@@ -63,112 +56,127 @@ morning.
 ```
 
 <details>
-<summary>the twenty-two playbooks</summary>
+<summary>The twenty-two playbooks</summary>
 
-| playbook | for |
+| Playbook | For |
 |---|---|
-| [investigation](./skills/mode/playbooks/investigation.md) | a read-only question. how does x work, why was y built this way, are we sure. |
-| [bug fix](./skills/mode/playbooks/bug-fix.md) | reproduce a defect, root-cause it, and fix with runtime evidence. |
-| [perf](./skills/mode/playbooks/perf-issue.md) | trace a measured slowness and improve it against a baseline. |
-| [hillclimb](./skills/mode/playbooks/hillclimb.md) | sustained, scientific improvement of one metric against a target, looping hypotheses with before/after measurement and one commit per accepted win. |
-| [runtime forensics](./skills/mode/playbooks/runtime-forensics.md) | diagnose a live symptom (leak, idle-cpu spin, glitch) from instrumentation. |
-| [trace forensics](./skills/mode/playbooks/trace-forensics.md) | diagnose a captured profiling artifact (cpuprofile, trace, spindump, heap snapshot). |
-| [feature](./skills/mode/playbooks/feature.md) | new or changed behavior, built from a named data shape. |
-| [refactoring](./skills/mode/playbooks/refactoring.md) | a behavior-preserving change to structure or shape. |
-| [prototype](./skills/mode/playbooks/prototype.md) | a throwaway sketch to make a design or behavioral decision cheaply, or to settle an empirical fork by observing it. |
-| [visual parity](./skills/mode/playbooks/visual-parity.md) | pixel-exact ui equivalence between two implementations. |
-| [authoring a skill](./skills/mode/playbooks/authoring-a-skill.md) | writing or editing a SKILL.md. |
-| [eval](./skills/mode/playbooks/eval.md) | test how a skill or prompt change affects agent behavior, blinded. |
-| [babysit](./skills/mode/playbooks/babysit.md) | drive a pr or a stack to merge-ready: conflicts, review threads, ci. |
-| [shipping](./skills/mode/playbooks/shipping.md) | independently verify a green stack, then land the contiguous verified run bottom-up through github by default or origin when available. |
-| [autonomous run](./skills/mode/playbooks/autonomous-run.md) | drive a long task to completion without stopping. |
-| [autopilot-full](./skills/mode/playbooks/autopilot-full.md) | run independent prs to merged with one owner per pr. a swarm verifies each code-ready head, and every later change to the patch gets a fresh check. |
-| [autopilot-stack](./skills/mode/playbooks/autopilot-stack.md) | autopilot-full without the merge. build and verify prs for the operator to review and land, stacking a pr only on a pr it builds on. |
-| [session pickup](./skills/mode/playbooks/session-pickup.md) | resume or take over a prior agent's in-flight work. |
-| [pause safely](./skills/mode/playbooks/pause-safely.md) | suspend in-flight work cleanly so it can be resumed later. |
-| [multi-phase plan](./skills/mode/playbooks/multi-phase-plan.md) | work that spans phases or stacked PRs. |
-| [worktree cleanup](./skills/mode/playbooks/worktree-cleanup.md) | reclaim disk by pruning merged or abandoned worktrees and stale ios simulators, safety-gated. |
-| [opening a pr](./skills/mode/playbooks/opening-a-pr.md) | open a ready pr from small ordered commits with a conventional commits title and a briefing-style body. invoked at the end of every other playbook. |
+| [Investigation](./skills/mode/playbooks/investigation.md) | A read-only question. How does X work, why was Y built this way, are we sure. |
+| [Bug fix](./skills/mode/playbooks/bug-fix.md) | Reproduce a defect, root-cause it, and fix with runtime evidence. |
+| [Perf issue](./skills/mode/playbooks/perf-issue.md) | Trace a measured slowness and improve it against a baseline. |
+| [Hillclimb](./skills/mode/playbooks/hillclimb.md) | Sustained improvement of one metric against a target, looping hypotheses with before/after measurement and one commit per accepted win. |
+| [Runtime forensics](./skills/mode/playbooks/runtime-forensics.md) | Diagnose a live symptom (leak, idle-CPU spin, glitch) from instrumentation. |
+| [Trace forensics](./skills/mode/playbooks/trace-forensics.md) | Diagnose a captured profiling artifact (cpuprofile, trace, spindump, heap snapshot). |
+| [Feature](./skills/mode/playbooks/feature.md) | New or changed behavior, built from a named data shape. |
+| [Refactoring](./skills/mode/playbooks/refactoring.md) | A behavior-preserving change to structure or shape. |
+| [Prototype](./skills/mode/playbooks/prototype.md) | A throwaway sketch to make a design or behavioral decision cheaply, or to settle an empirical fork by observing it. |
+| [Visual parity](./skills/mode/playbooks/visual-parity.md) | Pixel-exact UI equivalence between two implementations. |
+| [Authoring a skill](./skills/mode/playbooks/authoring-a-skill.md) | Writing or editing a `SKILL.md`. |
+| [Eval](./skills/mode/playbooks/eval.md) | Test how a skill or prompt change affects agent behavior, blinded. |
+| [Babysit](./skills/mode/playbooks/babysit.md) | Drive a PR or a stack to merge-ready: conflicts, review threads, CI. It runs only when you ask. It judges each review thread against the linked issue, or against the task's goal, done check and constraints when there is no issue. |
+| [Shipping](./skills/mode/playbooks/shipping.md) | Independently verify a green stack, then land the contiguous verified run bottom-up through GitHub by default, or Origin when its CLI resolves the repository. |
+| [Autonomous run](./skills/mode/playbooks/autonomous-run.md) | Drive a long task to completion without stopping. |
+| [Autopilot-full](./skills/mode/playbooks/autopilot-full.md) | Run independent PRs to merged with one owner per PR. A swarm verifies each code-ready head. |
+| [Autopilot-stack](./skills/mode/playbooks/autopilot-stack.md) | Autopilot-full without the merge. Build and verify PRs for the operator to review and land, stacking a PR only on a PR it builds on. |
+| [Session pickup](./skills/mode/playbooks/session-pickup.md) | Resume or take over a prior agent's in-flight work. |
+| [Pause safely](./skills/mode/playbooks/pause-safely.md) | Suspend in-flight work cleanly so it can be resumed later. |
+| [Multi-phase plan](./skills/mode/playbooks/multi-phase-plan.md) | Work that spans phases or stacked PRs. |
+| [Worktree cleanup](./skills/mode/playbooks/worktree-cleanup.md) | Reclaim disk by pruning merged or abandoned worktrees and stale iOS simulators, safety-gated. |
+| [Opening a PR](./skills/mode/playbooks/opening-a-pr.md) | Open a ready PR from small ordered commits. Invoked at the end of every other playbook. |
 
 </details>
 
+When invoked, `/aa:mode`:
 
+1. Matches the task to a playbook and copies its steps into the todo list.
+2. Runs the other skills as the steps need them.
+3. Passes its replies through `unslop`.
 
-when invoked it:
+The full rules live in [`skills/mode/SKILL.md`](./skills/mode/SKILL.md).
 
-1. matches your task to a [playbook](./skills/mode/playbooks/) and opens a todo list whose first items are its steps, copied in verbatim.
-2. routes to the other skills as the steps fire.
-3. writes unslopped replies framed for the consumer and the maintainer.
+Start each new task with `/aa:mode`. Nothing keeps it active across a whole session, so a session pays for the mode file only when it uses it.
 
-the full rules and playbooks live in [`skills/mode/SKILL.md`](./skills/mode/SKILL.md).
+`/aa:mode` works with Claude Code's built-in `/loop` command for long runs.
 
-to keep [`/aa:mode`](./skills/mode/SKILL.md) on across turns, pick it from the `/` menu and press option+enter (mac) or alt+enter (windows) instead of enter. that makes it a [custom mode](https://cursor.com/docs/skills#using-a-skill-as-a-custom-mode), which cursor offers in the agents window and the cli. it stays in context every turn until you exit the mode. plain enter attaches it to one message only.
+### Kickoff
 
-[`/aa:mode`](./skills/mode/SKILL.md) works extremely well with cursor's `/loop` command. you can make cursor work for many hours without sacrificing rigor.
+A message typed by hand needs no structure. When an entry skill hands work to `/aa:mode`, it writes the message with these parts, in this order, and drops the empty ones:
 
-## skills
+- **Goal.** What is wanted, with the issue or story number.
+- **Done.** A check that can pass or fail.
+- **Read first.** The issue and the documents the work depends on.
+- **Constraints.** What must not change, external dependencies, and what is out of scope.
+- **Pauses.** Each point where the run stops and waits for you.
 
-[`/aa:mode`](./skills/mode/SKILL.md) runs most of these for you when a step needs them (`why`, `architect`, `arena`, `swarm`, `interrogate`, `unslop`, `no-comments`, `technical-writing`, `tdd`, and the principles). the table below is for when you want one directly:
+With no Pauses part, the run does not stop before the PR is open. It still pauses for irreversible writes: a force-push to a shared branch, a deploy, data deletion, a customer message.
+
+### Commits and pull requests
+
+The plugin fixes no commit message, PR title or PR body format. A commit uses the session's commit skill when the session lists one, otherwise `git commit`. A pull request uses the session's pull request skill when the session lists one, otherwise `gh pr create`. Every PR opens ready for review, never as a draft.
+
+Opening a PR does not start a babysit. Babysit runs only when you ask for it. When a fix changes what the PR description says, Babysit updates the description.
+
+### Verification
+
+Each application gets one project-local `verify-<app>` skill, in the repository's `.claude/skills/verify-<app>/`. Create it with [`/aa:create-verification-skill`](./skills/create-verification-skill/SKILL.md). Agents use it to drive the real app and prove a change works.
+
+## Skills
+
+`/aa:mode` runs most of these when a step needs them (`why`, `architect`, `arena`, `swarm`, `interrogate`, `unslop`, `no-comments`, `technical-writing`, `tdd`, and the principles). Type one directly when you want it on its own:
 
 ```
-/how do we cancel runs? do we have an n+1 when we look up every run to cancel?
+/aa:how do we cancel runs? do we have an n+1 when we look up every run to cancel?
 ```
 
 ```
-/interrogate review this pr.
+/aa:interrogate review this pr.
 ```
 
 <details>
-<summary>all skills</summary>
+<summary>All skills</summary>
 
-| skill | use it when |
+| Skill | Use it when |
 |---|---|
-| [`/aa:mode`](./skills/mode/SKILL.md) | default entry point for any non-trivial task. |
-| [`/aa:help`](./skills/help/SKILL.md) | you're new to pstack, or unsure which skill, playbook, or principle fits. finds out what you're trying to do, answers that part, and hands you a prompt to type. runs only when you type `/aa:help`. |
-| [`/in-your-own-words`](./skills/in-your-own-words/SKILL.md) | you want the agent to play back your goal and the problem before it starts. runs only when you type `/in-your-own-words`. |
-| [`/sharpen`](./skills/sharpen/SKILL.md) | you want a prompt made deeper, not bigger, before you send it: what a top professional would do that you didn't ask for, the raw material they'd start from, their methods and tools, and an outside check that the result is right. hands back the rewritten prompt, which asks the agent to prototype any choice an experiment can settle and leaves product and preference choices to you. doesn't do the task. runs only when you type `/sharpen`. |
-| [`/reframe`](./skills/reframe/SKILL.md) | you can't name what you're building, so you can't ask an agent for it clearly. starts from your files and your own words. if they could describe more than one problem, it lists the two or three it could be, with the sign that tells each apart, and picks the likeliest. then it gives 8 to 12 expert terms ranked by how much they'd change what you build, each tied to the part of your description it names and to a real project whose link it checked. borrows terms from 2 or 3 neighboring fields that solved the same problem under other names, says where each analogy breaks, then rewrites your description with the new words. runs only when you type `/reframe`. |
-| [`/how`](./skills/how/SKILL.md) | you want a walkthrough of how a subsystem works. |
-| [`/why`](./skills/why/SKILL.md) | you want to know why something was built this way. answers from the record, not the code: the commits and pr discussions that introduced it and each later change, and other sources when that trail is thin. cites what the authors wrote, marks its own inferences, and says what the record does not answer. |
-| [`/recall`](./skills/recall/SKILL.md) | you're starting or resuming work and want your recent context on a topic rebuilt from your own chat history and the shared record, handed back as a tight current-state brief. |
-| [`/ketchup`](./skills/ketchup/SKILL.md) | you want what changed in this chat since your last message, in plain words and small visuals, with every item waiting on you listed and decidable from the reply alone, even when that makes the reply long. |
-| [`/ketchup-video`](./skills/ketchup-video/SKILL.md) | you want the `/ketchup` catch-up as a short subtitled video of slides, with the calls waiting on you as text under it. |
-| [`/blast-radius`](./skills/blast-radius/SKILL.md) | you have a small-looking change and want to know what else it could break, with the one fact it's safe because of proven by running code, not asserted. |
-| [`/architect`](./skills/architect/SKILL.md) | you're about to write code that crosses a function boundary and want the caller's usage, types, and module shape settled first. |
-| [`/arena`](./skills/arena/SKILL.md) | you want N parallel attempts at the same thing, then to grab the best parts of each. |
-| [`/swarm`](./skills/swarm/SKILL.md) | you want N parallel workers across different slices or races, then one aggregated report. |
-| [`/interrogate`](./skills/interrogate/SKILL.md) | you have a diff and want different models to try to break it, keeping only findings a run proves. |
-| [`/automate-me`](./skills/automate-me/SKILL.md) | you want your own `-mode` skill, drafted from how you've actually worked. |
-| [`/aa:setup`](./skills/setup/SKILL.md) | you want to pick which models pstack uses per role. detects your models and writes a config rule. |
-| [`/reflect`](./skills/reflect/SKILL.md) | a long task landed and you want the recipe captured as a skill edit. |
-| [`/correct`](./skills/correct/SKILL.md) | you keep correcting agents for the same mistakes. mines history for mistake classes, fixes each at the highest level that works (architecture, then types, lint, and ci, then tests, with docs last), and keeps a table pairing each rule with what enforces it. |
-| [`/teach`](./skills/teach/SKILL.md) | you want to actually understand a change or subsystem, not just have it summarized. runs how + why and weaves one plain explanation, built up diagram by diagram. |
-| [`/tdd`](./skills/tdd/SKILL.md) | you're fixing a bug and there's a cheap local test path. write the failing test first, then the fix. |
-| [`/benchmark-checklist`](./skills/benchmark-checklist/SKILL.md) | you ran a benchmark or measured a speedup or regression. vets the number (limiter, tuning, errors, repeat runs, end-to-end relevance) before you report or act on it. |
-| [`/no-comments`](./skills/no-comments/SKILL.md) | strip comments before review; spawns Comment Sicko, fixes accepted findings, offers encodings for claimed constraints. |
-| [`/typescript-best-practices`](./skills/typescript-best-practices/SKILL.md) | you're reading or editing typescript. grounds the type-system-discipline principle in syntax. |
-| [`/figure-it-out`](./skills/figure-it-out/SKILL.md) | no bundled playbook fits. designs a rigorous, auditable playbook for the task. |
-| [`/show-me-your-work`](./skills/show-me-your-work/SKILL.md) | you want a reviewable decision trail. logs decisions to a tsv you can commit. |
-| [`/create-verification-skill`](./skills/create-verification-skill/SKILL.md) | your project has no scripted way to prove app behavior. generates a project-local verify skill with a feature map, for any language or platform. |
-| [`/maintain-verification-skill`](./skills/maintain-verification-skill/SKILL.md) | your verify skill's feature map has drifted from the app. source wave + one live pass, at most one PR of proven corrections. |
-| [`/create-formal-verification-skill`](./skills/create-formal-verification-skill/SKILL.md) | tests can't reach the case that breaks a race, retry, state machine, parser, or unsafe code. verifies one property with the tool that fits and generates a project-local skill to recheck it on every change. |
-| [`/maintain-formal-verification-skill`](./skills/maintain-formal-verification-skill/SKILL.md) | code your formal verification covers has changed since it was last checked. updates the model, harness, or properties to match the code, reruns, and says whether each failure is drift in the verification or a bug in the code. |
-| [`/statechart`](./skills/statechart/SKILL.md) | someone who owns the behavior needs to see it, not read a spec. checks a tla+ model, draws what the user sees as a mermaid statechart, marks each state that breaks a rule, and gives the shortest path to each one. |
-| [`/unslop`](./skills/unslop/SKILL.md) | you're cleaning up writing. removes AI tells. |
-| [`/bro`](./skills/bro/SKILL.md) | you want the last message restated in plain human language, no jargon. |
-| [`/technical-writing`](./skills/technical-writing/SKILL.md) | layered doc standard (Diátaxis + Google developer style + STE + Global English) for docs, RFCs, readmes, PR descriptions, commit messages. |
+| [`/aa:mode`](./skills/mode/SKILL.md) | You start any non-trivial task. |
+| [`/aa:help`](./skills/help/SKILL.md) | You are new to automata, or unsure which skill, playbook, or principle fits. It answers and hands you a prompt to type. It does not start the work. |
+| [`/aa:in-your-own-words`](./skills/in-your-own-words/SKILL.md) | You want the agent to play back your goal and the problem before it starts. |
+| [`/aa:sharpen`](./skills/sharpen/SKILL.md) | You want a prompt made deeper, not bigger, before you send it. It hands back the rewritten prompt and does not do the task. |
+| [`/aa:reframe`](./skills/reframe/SKILL.md) | You cannot name what you are building. It gives 8 to 12 expert terms ranked by how much they would change what you build, borrows terms from neighboring fields, then rewrites your description with the new words. |
+| [`/aa:how`](./skills/how/SKILL.md) | You want a walkthrough of how a subsystem works. |
+| [`/aa:why`](./skills/why/SKILL.md) | You want to know why something was built this way. It answers from the record (commits, PR discussions), cites what the authors wrote, marks its own inferences, and says what the record does not answer. |
+| [`/aa:recall`](./skills/recall/SKILL.md) | You are starting or resuming work and want your recent context on a topic rebuilt from your own chat history and the shared record. |
+| [`/aa:ketchup`](./skills/ketchup/SKILL.md) | You want what changed in this chat since your last message, in plain words and small visuals, with every item waiting on you listed. |
+| [`/aa:ketchup-video`](./skills/ketchup-video/SKILL.md) | You want the `/aa:ketchup` catch-up as a short subtitled video of slides, with the calls waiting on you as text under it. |
+| [`/aa:blast-radius`](./skills/blast-radius/SKILL.md) | You have a small-looking change and want to know what else it could break, with the one fact that makes it safe proven by running code. |
+| [`/aa:architect`](./skills/architect/SKILL.md) | You are about to write code that crosses a function boundary and want the caller's usage, types, and module shape settled first. |
+| [`/aa:arena`](./skills/arena/SKILL.md) | You want N parallel attempts at the same thing, then the best parts of each. |
+| [`/aa:swarm`](./skills/swarm/SKILL.md) | You want N parallel workers across different slices or races, then one aggregated report. |
+| [`/aa:interrogate`](./skills/interrogate/SKILL.md) | You have a diff and want different models to try to break it, keeping only findings a run proves. |
+| [`/aa:automate-me`](./skills/automate-me/SKILL.md) | You want your own `-mode` skill, drafted from how you have actually worked. |
+| [`/aa:setup`](./skills/setup/SKILL.md) | You want to pick which model each role uses. It detects your models and writes `config/models.md`. |
+| [`/aa:reflect`](./skills/reflect/SKILL.md) | A long task landed and you want its lessons captured as skill edits. |
+| [`/aa:correct`](./skills/correct/SKILL.md) | You keep correcting agents for the same mistakes. It mines history for mistake classes, fixes each at the highest level that works (architecture, then types, lint, and CI, then tests, with docs last), and keeps a table pairing each rule with what enforces it. |
+| [`/aa:teach`](./skills/teach/SKILL.md) | You want to understand a change or subsystem, not only have it summarized. It runs how and why and builds one plain explanation, diagram by diagram. |
+| [`/aa:tdd`](./skills/tdd/SKILL.md) | You are fixing a bug and there is a cheap local test path. It writes the failing test first, then the fix. |
+| [`/aa:benchmark-checklist`](./skills/benchmark-checklist/SKILL.md) | You ran a benchmark or measured a speedup or regression. It vets the number before you report or act on it. |
+| [`/aa:no-comments`](./skills/no-comments/SKILL.md) | You want comments stripped before review. It spawns Comment Sicko, fixes accepted findings, and offers encodings for claimed constraints. |
+| [`/aa:typescript-best-practices`](./skills/typescript-best-practices/SKILL.md) | You are reading or editing TypeScript. It grounds the type-system-discipline principle in syntax. |
+| [`/aa:figure-it-out`](./skills/figure-it-out/SKILL.md) | No bundled playbook fits. It designs a rigorous, auditable playbook for the task. |
+| [`/aa:show-me-your-work`](./skills/show-me-your-work/SKILL.md) | You want a reviewable decision trail. It logs decisions to a TSV you can commit. |
+| [`/aa:create-verification-skill`](./skills/create-verification-skill/SKILL.md) | Your project has no scripted way to prove app behavior. It generates a project-local `verify-<app>` skill with a feature map, for any language or platform. |
+| [`/aa:maintain-verification-skill`](./skills/maintain-verification-skill/SKILL.md) | Your verify skill's feature map has drifted from the app. It runs source readers and one live pass, and opens at most one PR of proven corrections. |
+| [`/aa:create-formal-verification-skill`](./skills/create-formal-verification-skill/SKILL.md) | Tests cannot reach the case that breaks a race, retry, state machine, parser, or unsafe code. It verifies one property with the tool that fits and generates a project-local skill to recheck it. |
+| [`/aa:maintain-formal-verification-skill`](./skills/maintain-formal-verification-skill/SKILL.md) | Code your formal verification covers has changed. It updates the model, harness, or properties, reruns, and says whether each failure is drift in the verification or a bug in the code. |
+| [`/aa:statechart`](./skills/statechart/SKILL.md) | Someone who owns the behavior needs to see it. It checks a TLA+ model, draws what the user sees as a Mermaid statechart, marks each state that breaks a rule, and gives the shortest path to each one. |
+| [`/aa:unslop`](./skills/unslop/SKILL.md) | You are cleaning up writing. It removes AI tells. |
+| [`/aa:bro`](./skills/bro/SKILL.md) | You want the last message restated in plain language, no jargon. |
+| [`/aa:technical-writing`](./skills/technical-writing/SKILL.md) | You write docs, RFCs, READMEs, PR descriptions, or commit messages. It applies a layered doc standard (Diátaxis, Google developer style, STE, Global English). |
 
 </details>
 
-
-
-### examples
-
-mostly i type [`/aa:mode`](./skills/mode/SKILL.md) at the start of a task and let it route to a playbook. the other skills fire as the steps need them. a few i reach for directly.
-
+### Examples
 
 <details>
-<summary>all the examples</summary>
+<summary>All the examples</summary>
 
 ```
 bug fix:           /aa:mode this pr has a subtle bug where the scroll drifts every 750ms even
@@ -188,45 +196,46 @@ visual parity:     /aa:mode the row spacing is too tall when this flag is on. th
 figure it out:     /aa:mode i'm stepping away. migrate every caller from the synchronous store
                    to the new async one, keeping behavior identical. i want to trust it was done
                    right when i'm back.
-how:               /how do we cancel runs? do we have an n+1 when we look up every run to cancel?
-why:               /why is this feature flag not on yet?
-architect:         design this instrumentation to be high signal with no false positives. /architect
-                   this first.
-arena:             /arena take my prompt to the arena verbatim. i want to compare their proposals
-                   with yours.
-swarm:             /swarm check every package under packages/ against its check.sh. one worker per
-                   package. one report.
-interrogate:       /interrogate review this pr.
-tdd:               /tdd implement
-unslop:            can we unslop and tighten the new changes?
-reflect:           /reflect that took too long. capture what we learned so the next run doesn't
+how:               /aa:how do we cancel runs? do we have an n+1 when we look up every run to
+                   cancel?
+why:               /aa:why is this feature flag not on yet?
+architect:         /aa:architect design this instrumentation to be high signal with no false
+                   positives.
+arena:             /aa:arena take my prompt to the arena verbatim. i want to compare their
+                   proposals with yours.
+swarm:             /aa:swarm check every package under packages/ against its check.sh. one worker
+                   per package. one report.
+interrogate:       /aa:interrogate review this pr.
+tdd:               /aa:tdd implement
+unslop:            /aa:unslop the new changes, and tighten them.
+reflect:           /aa:reflect that took too long. capture what we learned so the next run doesn't
                    repeat it.
-correct:           /correct
-show-me-your-work: /show-me-your-work keep a decision trail i can review when i'm back.
-automate-me:       /automate-me
+correct:           /aa:correct
+show-me-your-work: /aa:show-me-your-work keep a decision trail i can review when i'm back.
+automate-me:       /aa:automate-me
 help:              /aa:help which skill should i use to review this branch?
 ```
 
 </details>
 
-## the `aa:agent` and Comment Sicko subagents
+## The `aa:agent` and Comment Sicko subagents
 
-[`/aa:mode`](./skills/mode/SKILL.md) runs in the chat that receives it. that chat owns the playbook, the todo list, and every subagent spawn.
+`/aa:mode` runs in the chat that receives it. That chat owns the playbook, the todo list, and every subagent spawn.
 
-pstack also ships [`subagent_type: "aa:agent"`](./agents/agent.md) as the wrapper for delegates spawned during a run. it reads `aa:mode` in full, including its inline principles index, before doing any work. substituting `generalPurpose` skips that read and drifts. do not spawn `aa:agent` to run the playbook itself.
+[`aa:agent`](./agents/agent.md) is the subagent type for delegates spawned during a run. It reads the mode's `SKILL.md` in full, including the principles index, before it does any work. A hook in [`hooks/hooks.json`](./hooks/hooks.json) hands it the path of that file. Substituting `general-purpose` skips that read. Do not spawn `aa:agent` to run the playbook itself.
 
-[`/aa:mode`](./skills/mode/SKILL.md) and [`subagent_type: "aa:agent"`](./agents/agent.md) route through the same wrapper.
+Every agent a run starts reads [`skills/mode/worker.md`](./skills/mode/worker.md) first. It holds the rules that reach a worker no other way, because the skills load only from a slash command.
 
-pstack also ships [Comment Sicko](./agents/comment-sicko.md), a read-only comment reviewer available as `subagent_type: "comment-sicko"`. usually invoke it through [`/no-comments`](./skills/no-comments/SKILL.md), not directly.
+[Comment Sicko](./agents/comment-sicko.md) is a comment reviewer, available as `subagent_type: "aa:comment-sicko"`. Invoke it through [`/aa:no-comments`](./skills/no-comments/SKILL.md), not directly.
 
-## principles
+## Principles
 
-twenty-four short skills, one principle each. `aa:mode` indexes them inline and reads that index at task start. the standalone files are there so other skills can reference a principle by name, and so the index can point at the full rule for each.
+Twenty-four short skills hold one principle each. `aa:mode` indexes them inline. The standalone files exist so other skills can reference a principle by name, and so the index can point at the full rule.
 
 <details>
-<summary>all twenty-four principles</summary>
+<summary>All twenty-four principles</summary>
 
-| principle | group | rule |
+| Principle | Group | Rule |
 |---|---|---|
 | [laziness-protocol](./skills/principle-laziness-protocol/SKILL.md) | core | Bias toward deletion and the smallest change that solves the problem. |
 | [foundational-thinking](./skills/principle-foundational-thinking/SKILL.md) | core | Apply before writing logic: choosing core types and data structures, sequencing scaffold-vs-feature work, asking what concurrent actors share. Get the data structures right so downstream code becomes obvious. |
@@ -255,36 +264,27 @@ twenty-four short skills, one principle each. `aa:mode` indexes them inline and 
 
 </details>
 
-## not shipped here
+## Removed from upstream
 
-a few things `aa:mode` references but doesn't bundle:
+The port removed the pstack pieces that only work in Cursor: Custom Modes, cloud agents, Automations (the "benny" pack), Bugbot, `control-ui` and `control-cli`, `/deslop`, `make-bot-ui`, Cursor's `/visualize` and Cursor's built-in `create-skill`. [`docs/removed-upstream.md`](./docs/removed-upstream.md) lists each one, what it did, and the status of its replacement.
 
-- `/deslop` and the `deslop` skill ship in the `cursor-team-kit` plugin.
-- `control-cli` (for CLIs and TUIs) and `control-ui` (for browser, Electron, web) ship in `cursor-team-kit` too.
-- `/create-skill` is a cursor built-in. cursor also ships a built-in `/autopilot` that watches a pr. inside `aa:mode`, pr-status requests go to the [babysit playbook](./skills/mode/playbooks/babysit.md) instead.
+Two have a recorded replacement:
 
-install `cursor-team-kit` alongside pstack if you want the full set.
+- Custom Modes: type `/aa:mode` in the sessions that need it.
+- The cross-vendor seats (upstream's Gemini seat and cross-vendor judge): external seats that GitHub Copilot CLI runs. automata has no Gemini seat.
 
-## why are there no planning skills?
+## Why are there no planning skills?
 
-cursor already has a great plan mode which works great with pstack. but personally, i don't believe in planning. the best spec is code. if you do want to make a plan, [`/aa:mode`](./skills/mode/SKILL.md) covers it, but it's not a default. 
+automata has no planning skill. Claude Code's plan mode works alongside it. When you want a written plan, ask `/aa:mode` for one. That runs the [Multi-phase plan playbook](./skills/mode/playbooks/multi-phase-plan.md), which writes the plan and does not implement it.
 
-## make it yours
+## Make it yours
 
-`aa:mode` is my style. you may not want exactly that.
+`aa:mode` is one style. You may not want exactly that.
 
-type [`/automate-me`](./skills/automate-me/SKILL.md). it mines your recent transcripts, drafts a `<your-name>-mode` skill from how you've actually worked, and routes through pstack underneath. you keep pstack as the base and end up with your own routing skill alongside `aa:mode`.
+Type [`/aa:automate-me`](./skills/automate-me/SKILL.md). It mines your recent transcripts and drafts a `<your-name>-mode` skill from how you have actually worked. You keep `aa:mode` and get your own mode skill alongside it.
 
-models are configurable too. type [`/aa:setup`](./skills/setup/SKILL.md). it detects the models you have access to and writes a small always-applied rule mapping each role (code, judgment, the review panels) to a model. every skill reads it and falls back to sensible defaults when the rule is absent, so you override only what you want.
+Models are configurable too. Type [`/aa:setup`](./skills/setup/SKILL.md). It detects the models you have access to and writes `config/models.md`, which maps each role to a model. A rerun keeps any role you changed and drops lines for retired roles. To restore a default, delete that role's line.
 
-when a default changes, a rule written before the change still pins the old default until you run `/aa:setup` again. that run replaces the old defaults it recognizes and keeps any other role whose model differs from the default. to drop a pin it does not recognize, delete that role's line or the file first.
+## License
 
-## automations
-
-pstack also ships a dormant [benny automation pack](https://github.com/cursor/plugins/tree/main/pstack/automations/benny). benny triages slack issue reports, then reproduces and fixes confirmed bugs with real ui evidence. its files are not registered as slash skills.
-
-to set it up, point cursor at [`FOR_AGENTS.md`](https://github.com/cursor/plugins/blob/main/pstack/automations/benny/FOR_AGENTS.md). setup copies the pack into the target repository at `.cursor/automations/benny/`, enables pstack there for shared skills, and keeps user configuration outside the copied pack. benny runs on cursor automations, so it is cursor-only.
-
-## license
-
-MIT
+MIT. automata is a fork of pstack by Lauren Tan (MIT). See [`LICENSE`](./LICENSE) and [`UPSTREAM.md`](./UPSTREAM.md).

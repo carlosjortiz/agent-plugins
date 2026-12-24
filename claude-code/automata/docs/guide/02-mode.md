@@ -64,23 +64,29 @@ For a noisy report, such as a long thread or a vague bug, make the restatement t
 /aa:mode read this thread. restate the underlying issue in your own words, in plain english. don't change any code yet.
 ```
 
-A misreading shows up in the restatement, before any code exists. Correct it there, and it costs you one message instead of one wrong fix. For the restatement alone, with no playbook, run [`/in-your-own-words`](../../skills/in-your-own-words/SKILL.md). It restates what the agent thinks your goals are and what problem you're trying to solve.
+A misreading shows up in the restatement, before any code exists. Correct it there, and it costs you one message instead of one wrong fix. For the restatement alone, with no playbook, run [`/aa:in-your-own-words`](../../skills/in-your-own-words/SKILL.md). It restates what the agent thinks your goals are and what problem you're trying to solve.
 
-When you're unsure whether a prompt is aimed right, run [`/sharpen`](../../skills/sharpen/SKILL.md) on it before you send it:
+When you're unsure whether a prompt is aimed right, run [`/aa:sharpen`](../../skills/sharpen/SKILL.md) on it before you send it:
 
 ```text
-/sharpen write a migration guide for the v2 config format.
+/aa:sharpen write a migration guide for the v2 config format.
 ```
 
 The agent says what a top professional would do that you didn't ask for, the rawest material they would start from, the methods and tools they would use, and what other than you or the agent would show the result is right. Then it rewrites your prompt to ask for exactly that, deeper but not bigger. The rewrite asks the agent to prototype any choice an experiment can settle and to recommend an option from what it observed, and it leaves product and preference choices to you. It doesn't do the task. Read the rewrite, then send it, for example with `/aa:mode`.
 
-When you can't name what you're after, run [`/reframe`](../../skills/reframe/SKILL.md) on your own description and files first:
+When you can't name what you're after, run [`/aa:reframe`](../../skills/reframe/SKILL.md) on your own description and files first:
 
 ```text
-/reframe the settings page saves some fields right away and others only on submit, and people lose edits.
+/aa:reframe the settings page saves some fields right away and others only on submit, and people lose edits.
 ```
 
-The agent gives 8 to 12 expert terms, ranked by how much each would change what you build. Each comes with the part of your description it names, a real project that uses it, with the link checked, and what it lets you ask an agent for. It also borrows terms from 2 or 3 neighboring fields that solved the same problem under other names, and says where each analogy breaks. Then it rewrites your description with the new words. Send the rewrite, or run `/sharpen` on it.
+The agent gives 8 to 12 expert terms, ranked by how much each would change what you build. Each comes with the part of your description it names, a real project that uses it, with the link checked, and what it lets you ask an agent for. It also borrows terms from 2 or 3 neighboring fields that solved the same problem under other names, and says where each analogy breaks. Then it rewrites your description with the new words. Send the rewrite, or run `/aa:sharpen` on it.
+
+## The kickoff an entry skill writes
+
+A message you type by hand needs no structure. A skill that analyzes an issue or opens a session can hand the work to `/aa:mode` with a kickoff. The kickoff has up to five parts, in this order: Goal, Done, Read first, Constraints, and Pauses. Empty parts are dropped, and a missing part is never a reason to ask before starting.
+
+Pauses names each point where the run stops and waits for you, such as "before verifying" or "before opening the PR". With no Pauses part, the run does not stop before the PR is open. It still pauses for irreversible writes, such as a deploy or a force-push to a shared branch.
 
 ## Follow up short
 
@@ -98,7 +104,7 @@ continue
 keep going until done
 ```
 
-Short works because the playbook holds the structure, and a Custom Mode keeps `/aa:mode` in context on every turn. [Set up pstack](./01-setup.md#run-your-first-task) shows how to start one. Your words carry the intent, and the skill carries the rigor.
+Short works because the chat already holds the task and the playbook's steps. Your words carry the intent, and the skill carries the rigor. Start each new task with `/aa:mode`.
 
 ## Switch tasks with "new task"
 
@@ -110,11 +116,9 @@ A long chat accumulates context from the last task. When you change subjects, sa
 
 "new task" tells `/aa:mode` to re-match rather than continue the prior playbook. "don't change any code yet" pins this one to Investigation. Without those two phrases, a mode mid-Feature tends to treat your question as the next feature step.
 
-## Give parallel work its own machine
+## Give parallel work its own worktree
 
-If you run several agents against one repository on one computer, they will fight over the working tree, the ports, and the build output. The cleanest isolation is a [cloud subagent](https://cursor.com/docs/subagents#cloud-subagents). Each one gets its own VM and branch, so it can install dependencies, run your app, and record video of the result without touching your machine. Type `/in-cloud` before the task, or ask the parent chat to hand work to cloud subagents.
-
-When the work has to stay local, ask for a worktree up front:
+If you run several agents against one repository on one computer, they will fight over the working tree, the ports, and the build output. Ask for a worktree up front:
 
 ```text
 /aa:mode new task. branch off <base> in a fresh worktree, then port the parser change there.
@@ -138,9 +142,9 @@ When you step away, say what done means and go:
 /aa:mode im stepping away. keep going until the migration check reports zero old callers. log your decisions.
 ```
 
-Work you'll review later routes through [`/figure-it-out`](../../skills/figure-it-out/SKILL.md), which designs the run's phases and keeps a [`/show-me-your-work`](../../skills/show-me-your-work/SKILL.md) decision log. [Run work while you sleep](./07-overnight.md) covers the full overnight contract.
+Work you'll review later routes through [`/aa:figure-it-out`](../../skills/figure-it-out/SKILL.md), which designs the run's phases and keeps a [`/aa:show-me-your-work`](../../skills/show-me-your-work/SKILL.md) decision log. [Run work while you sleep](./07-overnight.md) covers the full overnight contract.
 
-**Pitfall:** don't enumerate skills in your prompt ("use /architect, then /arena, then /interrogate..."). The playbook already sequences them, and a hand-written sequence usually reorders or drops steps the playbook would have kept. Name a skill only when you want to override a specific choice.
+**Pitfall:** don't enumerate skills in your prompt ("use /aa:architect, then /aa:arena, then /aa:interrogate..."). The playbook already sequences them, and a hand-written sequence usually reorders or drops steps the playbook would have kept. Name a skill only when you want to override a specific choice.
 
 Read [`aa:mode`](../../skills/mode/SKILL.md) itself for the full routing rules.
 

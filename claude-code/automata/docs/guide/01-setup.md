@@ -1,18 +1,16 @@
-# Set up pstack
+# Set up automata
 
-In this page you install the plugin, pick which models pstack uses, and run your first task. Setup is one command plus a short conversation.
+In this page you load the plugin, pick which models automata uses, and run your first task. Setup is one command plus a short conversation.
 
-## Install the plugin
+## Load the plugin
 
-In a Cursor chat, run:
+automata is not installed from a marketplace. A launcher starts Claude Code with `--plugin-dir`, in every folder:
 
 ```text
-/add-plugin pstack
+claude --plugin-dir <path to automata>
 ```
 
-Cursor confirms the plugin is installed.
-
-Load automata with `claude --plugin-dir <path to automata>`. Every command in this guide takes the `aa:` prefix, such as `/aa:setup`, which writes its model choices to `config/models.md` in the plugin.
+Every command in this guide takes the `aa:` prefix, such as `/aa:setup`. Loading the plugin changes nothing until you type a command. No skill loads from your words alone: you type its command, or `/aa:mode` runs it for you.
 
 ## Pick your models
 
@@ -24,30 +22,34 @@ Run:
 
 [`/aa:setup`](../../skills/setup/SKILL.md) detects the models you have access to, asks for a reasoning budget, shows you each role (code delegates, judgment, the review panels), and asks what you want. Answer the questions. It writes `config/models.md` in the plugin folder, the file every automata skill reads when it picks a model.
 
-The defaults are the same as the `large` budget. Code, prose, and judgment run on Opus 5.5 at `xhigh` reasoning, and the review panels and swarm workers run at `high`. No role runs above `xhigh`. Outside a review panel, Fable 5.2 runs only when you name it for a task or after two Opus 5.5 runs of the same brief fail their check. `medium` lowers each role one level and `small` lowers it two, and both spend fewer tokens.
+The defaults are the same as the `large` budget. Code, prose, and judgment run on `opus` at `xhigh` reasoning, and the panels and swarm workers run at `high`. No role runs above `xhigh`. Outside a panel, `fable` runs only when you name it for a task, when a role's line names it, or after two `opus xhigh` runs of the same brief fail their check. `medium` lowers each role one level and `small` lowers it two, and both spend fewer tokens.
 
-You only override what you care about. A role with no line in the rule keeps the skill's default. To restore a default, delete that role's line. A rerun of `/aa:setup` keeps any role whose model differs from the default. When a default changes, a rule written before the change still pins the old default until you run `/aa:setup` again. That run replaces the old defaults it recognizes, tells you which, and keeps your other choices. To drop a pin it does not recognize, delete that role's line or the file first.
+A model is one of two kinds. Claude models (`opus`, `sonnet`, `haiku`, `fable`) run as `Agent` subagents. An entry `copilot:<id>`, such as `copilot:gpt-6.3-astra`, is an external seat: a model from another vendor that runs in GitHub Copilot CLI, in a herdr terminal that is a child of the session. Setup confirms each external seat before it writes it, and it needs `hc` and `copilot` on the PATH. [`external-seats.md`](../../skills/mode/references/external-seats.md) has the details.
 
-You might be wondering what happens if you use Auto. Set a role to `inherit-parent` or `auto` and pstack omits the subagent `model` field, so the subagent inherits your parent chat model. Both values mean the same thing, and neither is a model slug. For a panel role the value is a list, and one subagent runs per entry, so the list length sets the panel size. Setup also configures `swarm workers`, the default model for every `/swarm` worker unless a race names a model for each arm.
+By default the design panel (`arena runners`) is `fable`, `opus`, and `copilot:gpt-6.3-astra`. The review panel (`interrogate reviewers`) is `opus`, `copilot:gpt-6.3-astra`, and `copilot:gpt-6.2-sol`. The two judge roles, `arena cross-judge` and `skill eval judge`, each hold a pool. One judge runs: the first entry from another vendor than the session.
+
+You only override what you care about. A role with no line in the file keeps the skill's default. To restore a default, delete that role's line. A rerun of `/aa:setup` keeps any role you changed, and drops a line whose role no longer exists.
+
+Set a role to `inherit` and automata omits the subagent's `model` and `effort`, so the subagent runs on the session model. `inherit` is not a model name. For a panel role the value is a list, and one subagent runs per entry, so the list length sets the panel size. Setup also configures `swarm workers`, the default model for every `/aa:swarm` worker unless a race names a model for each arm.
 
 ## Accept the verification offers, or don't
 
-At the end of setup, `/aa:setup` looks for a way to prove app behavior in your project, either a `verify-*` skill or an existing harness. If it finds neither, it offers once to generate one with [`/create-verification-skill`](../../skills/create-verification-skill/SKILL.md).
+At the end of setup, `/aa:setup` looks for a way to prove app behavior in your project, either a `verify-*` skill or an existing harness. If it finds neither, it offers once to generate one with [`/aa:create-verification-skill`](../../skills/create-verification-skill/SKILL.md).
 
-Say yes and it writes `.claude/skills/verify-<app>/`, a project-local skill that teaches agents to drive your app the way a user does. It proves the skill works once before handing it over. Say no and setup moves on. You can run `/create-verification-skill` yourself any time. [Verify and ship](./06-verify-and-ship.md#create-a-project-verification-skill) covers it in depth.
+Say yes and it writes `.claude/skills/verify-<app>/` in the repository, a project-local skill that teaches agents to drive your app the way a user does. It proves the skill works once before handing it over. Say no and setup moves on. You can run `/aa:create-verification-skill` yourself any time. [Verify and ship](./06-verify-and-ship.md#create-a-project-verification-skill) covers it in depth.
 
-If you're new to pstack, say yes. An agent that can check its own work keeps going until the check passes. An agent that can't hands every result back to you to check by hand. Of everything in this guide, the verification skill pays off the most.
+If you're new to automata, say yes. An agent that can check its own work keeps going until the check passes. An agent that can't hands every result back to you to check by hand. Of everything in this guide, the verification skill pays off the most.
 
-Then setup offers once to generate a formal verification skill with [`/create-formal-verification-skill`](../../skills/create-formal-verification-skill/SKILL.md), unless the project already has one. Tests check the cases someone thought to write. A formal verification skill checks one key property of your code, such as "a job never runs twice at once", in every case within a stated scope. Say yes when your code has concurrency, retries, a state machine, or a parser, where a bug is costly and tests rarely reach the case that breaks. Otherwise say no, and run it later if that changes. [Verify and ship](./06-verify-and-ship.md#prove-a-property-with-a-formal-verification-skill) covers it.
+Then setup offers once to generate a formal verification skill with [`/aa:create-formal-verification-skill`](../../skills/create-formal-verification-skill/SKILL.md), unless the project already has one. Tests check the cases someone thought to write. A formal verification skill checks one key property of your code, such as "a job never runs twice at once", in every case within a stated scope. Say yes when your code has concurrency, retries, a state machine, or a parser, where a bug is costly and tests rarely reach the case that breaks. Otherwise say no, and run it later if that changes. [Verify and ship](./06-verify-and-ship.md#prove-a-property-with-a-formal-verification-skill) covers it.
 
-After setup, start a new chat. The model rule applies to new sessions.
+Skills read `config/models.md` each time they pick a model, so a new choice applies from the next pick on. Subagents already running keep theirs.
 
 ## Keep the cost in check
 
-pstack spends extra tokens on subagents and review panels. That's the price of the rigor. To spend fewer:
+automata spends extra tokens on subagents and review panels. That's the price of the rigor. To spend fewer:
 
 - Rerun `/aa:setup` and pick a smaller reasoning budget or cheaper models. A strong model in the main chat with cheaper, faster models in the code roles is a good split.
-- Set a role to `auto` or `inherit-parent` so it runs on the chat's own model.
+- Set a role to `inherit` so it runs on the session's own model.
 - Shorten a panel list. Each entry runs one subagent.
 - Save `/aa:mode` for work that needs rigor. A small, obvious edit doesn't.
 
@@ -61,6 +63,6 @@ Pick something real but small, and describe it the way you'd describe it to a co
 
 Watch the todo list. Its first items are the matched playbook's steps copied in, the Feature playbook for this prompt.
 
-From here you can type normal follow-ups. To keep `/aa:mode` on for the whole chat, pick it from the `/` menu with Option+Enter (Mac) or Alt+Enter (Windows) instead of Enter. That makes it a [Custom Mode](https://cursor.com/docs/skills#using-a-skill-as-a-custom-mode), which stays in context on every turn until you exit it. Custom Modes are available in the Agents Window and the CLI. Plain Enter attaches the skill to one message, and it fades as the chat moves on.
+From here you can type normal follow-ups. Nothing keeps `/aa:mode` on for a whole session, so start each new task with `/aa:mode`. A session pays for the mode file only when it uses it.
 
 Next: [Route work through `/aa:mode`](./02-mode.md).

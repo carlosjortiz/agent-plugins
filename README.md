@@ -11,8 +11,8 @@ Personal plugins and tools for coding agents.
 
 ## Load
 
-The skill-scope launcher (`D:\personal\py-script-tools\skill-scope\claude.ps1`) passes one `--plugin-dir` for each folder in `claude-code/`, only under `D:\personal`, `D:\businet` and `D:\bitallink`. A new plugin folder loads in the next session with no other change.
+The skill-scope launcher (`D:\personal\py-script-tools\skill-scope\claude.ps1`) passes `--plugin-dir` for `claude-code/automata` in every folder, and for every other folder in `claude-code/` only under `D:\personal`, `D:\businet` and `D:\bitallink`. A new plugin folder loads in the next session with no other change.
 
-`board` is not a plugin: Claude Code reaches it through `~/bin/board`, hooks in the global `~/.claude/settings.json` and a rule in the global `~/.claude/CLAUDE.md`, so it works in every root, `D:\work` included.
+`board` is not a plugin: Claude Code reaches it through `~/bin/board`, hooks in the global `~/.claude/settings.json` and the `task-board` skill, so it works in every root, `D:\work` included.
 
 `hooks/` holds plain scripts, not plugins: each agent calls them from its own hook settings (Claude Code: `SessionStart` in the global `~/.claude/settings.json`).
