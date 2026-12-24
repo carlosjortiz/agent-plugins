@@ -7,6 +7,7 @@ Personal plugins and tools for coding agents.
 | [claude-code/automata](claude-code/automata/README.md) | Claude Code | `aa:mode` working style, playbooks and agents (fork of pstack) |
 | [claude-code/quick-peek-herdr](claude-code/quick-peek-herdr/README.md) | Claude Code | Paths in replies become links; a click opens the file in Herdr's preview (fork of midudev's quick-peek) |
 | [board](board/README.md) | Any (Claude Code today) | Task board CLI. Agents write their steps and put-off work to plain files, and herdr's Tasks tab shows them. |
+| [output-styles](output-styles/) | Claude Code | `automata.md`: the reply style (short and precise, evidence first, decisions in a block, questions in plain text). `~/.claude/output-styles/automata.md` is a file symlink to it (`mklink`), and `outputStyle` in the global settings selects it. |
 | [hooks](hooks/) | Any (Claude Code today) | Hook scripts shared by every agent. `session-place.js`: at session start, says whether the folder is a workspace, a devspace or a repo, and where the CodeGraph indexes are (from the kinds herdr keeps for its spaces) |
 
 ## Load
