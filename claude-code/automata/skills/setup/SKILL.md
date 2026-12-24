@@ -1,6 +1,7 @@
 ---
 name: setup
 description: Configure which models automata uses per role and at what reasoning budget. Detects your available models and writes automata's model config, which overrides the skill defaults. Use for /aa:setup, "configure automata models", "automata budget", or changing automata's model choices.
+disable-model-invocation: true
 ---
 
 # Setup automata
