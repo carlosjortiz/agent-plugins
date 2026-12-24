@@ -91,13 +91,14 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 - Code, prose, and judgment: `opus xhigh`.
 - Trivial mechanical edits: `opus high`.
-- Diverse review and design panels: one runner each on `fable high`, `opus high`, and `sonnet high`.
+- Diverse review and design panels: three runners, at least one from another vendor. Design panels run `fable high`, `opus high`, and `copilot:gpt-6.3-astra high`. Review panels run `opus high`, `copilot:gpt-6.3-astra high`, and `copilot:gpt-6.2-sol high`.
+- A `copilot:` entry is an external seat. It runs in GitHub Copilot CLI in a herdr terminal, per `references/external-seats.md`. Every other entry runs as an `Agent` subagent.
 
 **Fable is an exception.** It runs outside a panel only when the user named it for this task, a role's line names it, or two `opus xhigh` runs of the same brief failed its check. Say which. Difficulty alone never qualifies.
 
 **Match the model to the job.** Start from the role's line or default, keep its model, and set the `effort` the job needs. The `/aa:setup` budget sets each role's starting level. Panel seats keep their listed level. Raise any other role one step, up to xhigh, for the hardest or subtlest work, lower it one step for judgment, and two or more steps for routine work. No role runs above xhigh. Verification always runs on the `swarm workers` model, `opus high` by default. If the `Agent` tool rejects a `model` or `effort`, never pass it again. Fall back to the role's line or default, then the calling skill's fallback, then the closest valid `effort` of the same model, then omit `model` and `effort`. Say so.
 
-You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt on the `arena cross-judge` model, `fable high` by default.
+You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt on the `arena cross-judge` judge, the first entry of its pool from another vendor than the session, `copilot:gpt-6.3-astra high` by default.
 
 **Fresh subagents by default.** Give a fix round, a follow-up, a retry, or the next queue item to a fresh subagent with the original brief, every later directive, and the prior agent's report and branch. Resume an existing subagent only when the work needs state that lives in it and is costly to move: its checkout, its uncommitted changes, or a process it still runs.
 

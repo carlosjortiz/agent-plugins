@@ -11,7 +11,7 @@ Write [`<aa>/config/models.md`](../../config/models.md), the file automata's ski
 
 ### 1. Detect available models
 
-Read the `model` and `effort` values the `Agent` tool schema accepts in this session. That is the dependable source. If you cannot read them, ask the user to paste the values they have access to. Never write a model or effort you have not confirmed is accepted. The alias `inherit` is always valid even though it is not a detected value.
+Read the `model` and `effort` values the `Agent` tool schema accepts in this session. That is the dependable source for internal seats. If you cannot read them, ask the user to paste the values they have access to. For external seats, check that `hc` and `copilot` are on the PATH, then confirm each `copilot:<id>` with one call, `copilot --model <id> --available-tools -s -p "Reply OK."`, which fails when the id is not available. Never write a model or effort you have not confirmed is accepted. The alias `inherit` is always valid even though it is not a detected value.
 
 ### 2. Load current state
 
@@ -27,7 +27,7 @@ The default role-to-model mapping is the file shape shown in step 5 below. If `<
 
 **(b) Apply it.** Build the working table from the skill defaults, and on a re-run keep any role you changed by model, list, or alias (`inherit`). Each role has a target effort, which is its default's effort moved by the budget. `large` keeps it, `medium` lowers it one step, and `small` lowers it two steps, on the ladder `xhigh` > `high` > `medium` > `low`. No role runs above `xhigh`, and a target at the bottom of the ladder stays there. Most defaults are at `xhigh`, and each budget label names where those land. Set the effort of every `<model> <effort>` entry in the role, panel entries included, to the role's target. If the `Agent` schema does not accept that effort, use the highest accepted effort at or below the target, else mark the role as needing a choice. `inherit` does not change. So `medium` turns `opus xhigh` into `opus high` and `opus high` into `opus medium`, and `small` turns them into `opus medium` and `opus low`.
 
-**(c) Show the roles and confirm.** Show every role with its value, marking any model or effort not in the detected set as needing a choice. Also list each line step 2 dropped. Ask whether to accept as-is or change specific roles, offering the detected models at `xhigh` or below plus `inherit` (this role runs on the session model) as the options. Prefer `AskUserQuestion` over free text. For panel roles (arena runners, interrogate reviewers) the value is a list, and one subagent runs per entry, alias entries included, so the list length sets the count. `arena cross-judge` and `skill eval judge` each run one judge. Claude Code has no second vendor, so their default is Fable, which judges even when it also ran as a candidate. `swarm workers` is the default model for every worker unless a race or comparison assigns another model per arm.
+**(c) Show the roles and confirm.** Show every role with its value, marking any model or effort not in the detected set as needing a choice. Also list each line step 2 dropped. Ask whether to accept as-is or change specific roles, offering the detected models at `xhigh` or below plus `inherit` (this role runs on the session model) as the options. Prefer `AskUserQuestion` over free text. For panel roles (arena runners, interrogate reviewers) the value is a list, and one subagent runs per entry, alias entries included, so the list length sets the count. `arena cross-judge` and `skill eval judge` each run one judge. Their value is a pool: the judge is the first entry from another vendor than the session, so keep at least one external entry and one internal entry in each pool. See [`external-seats.md`](../mode/references/external-seats.md) for vendors and launch. `swarm workers` is the default model for every worker unless a race or comparison assigns another model per arm.
 
 ### 4. Validate
 
@@ -41,7 +41,8 @@ Write `<aa>/config/models.md` with the header lines below, a `# budget` line wit
 # automata model configuration
 
 One line per role: `<model> <effort>`, or a comma-separated list for a panel (one subagent per entry).
-`<model>` is one of `opus`, `sonnet`, `haiku`, `fable`. `<effort>` is one of `low`, `medium`, `high`, `xhigh`; no role runs above `xhigh`.
+`<model>` is one of `opus`, `sonnet`, `haiku`, `fable`, or `copilot:<id>` for a model that GitHub Copilot CLI runs, such as `copilot:gpt-6.3-astra`. `<effort>` is one of `low`, `medium`, `high`, `xhigh`; no role runs above `xhigh`.
+A judge role (`arena cross-judge`, `skill eval judge`) holds a pool: one judge runs, the first entry from another vendor than the session.
 `inherit` runs the role on the session model: omit `model` and `effort` on the `Agent` call.
 Delete a line to fall back to the skill's default. `/aa:setup` rewrites this file.
 
@@ -52,11 +53,11 @@ perf-issue: opus xhigh
 hillclimb: opus xhigh
 judgment and prose: opus xhigh
 trivial edits: opus high
-arena runners: fable high, opus high, sonnet high
-arena cross-judge: fable high
+arena runners: fable high, opus high, copilot:gpt-6.3-astra high
+arena cross-judge: copilot:gpt-6.3-astra high, fable high
 swarm workers: opus high
-interrogate reviewers: fable high, opus high, sonnet high
-skill eval judge: fable high
+interrogate reviewers: opus high, copilot:gpt-6.3-astra high, copilot:gpt-6.2-sol high
+skill eval judge: copilot:gpt-6.3-astra high, opus high
 ```
 
 ### 6. Confirm
