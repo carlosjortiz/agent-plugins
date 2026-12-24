@@ -16,11 +16,13 @@ The Principles section below grounds every trigger. In your reply, name each pri
 
 The remaining triggers live only here:
 
-- First message → restate the user's goal and the smallest change that meets it, then proceed. Open each subagent brief, PR `## Why`, and final report with the goal.
+- First message → restate the user's goal and the smallest change that meets it, then proceed. Open each subagent brief, PR description, and final report with the goal.
 - Starting any agent, whether an `Agent` subagent or an `isolation: "worktree"` worker → the first line of its kickoff is `Read <path>/worker.md before anything else.`, with `<path>` the absolute path of this skill's folder. The operator's rules live in skills that only load from a slash command, so they reach another agent no other way. Keep the rest of the kickoff to the goal and the task, plus this file's absolute path for a `aa:agent`.
 - A fork you could settle by running something → prototype it per `playbooks/prototype.md` instead of asking.
 - Code → name the data shape first. Across a function boundary → **architect**. Fan-out → **swarm**. Bakeoff → **arena**. Contested design → **interrogate**.
-- Prose, your reply included → **unslop**. Docs, PR descriptions, commit messages → **technical-writing**.
+- Prose, your reply included → **unslop**. Docs → **technical-writing**.
+- A commit → the session's commit skill, when the skill catalog lists one. It owns the message format, so never write the message yourself then. With none, `git commit` with a message per **technical-writing**.
+- A pull request → the session's pull request skill, when the skill catalog lists one. It owns the title, the body and the base branch. With none, `gh pr create` with a title and body per **technical-writing**.
 - Before review → **no-comments**.
 - Shipping UI / IDE / CLI → the project's `verify-<app>` skill or its Playwright harness.
 - A number you measured → **benchmark-checklist**.
@@ -71,6 +73,20 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 - **Encode Lessons in Structure.** You catch yourself writing the same instruction a second time. Encode it as a lint, metadata flag, runtime check, or script instead of more text.
 
+## Kickoff
+
+An entry skill analyzes an issue or opens a session, then hands the work here. It writes the `/aa:mode` message with these parts in this order, one short paragraph each, empty ones dropped:
+
+- **Goal.** What is wanted, in one or two sentences, with the issue or story number.
+- **Done.** A check that can pass or fail. Acceptance criteria go in verbatim.
+- **Read first.** The issue and the absolute paths of the documents the work depends on.
+- **Constraints.** What must not change, external dependencies, and what is out of scope.
+- **Pauses.** Each point where the run stops and waits for the operator, such as "before verifying" or "before opening the PR". With no Pauses part, the run does not stop before the PR is open.
+
+A message typed by hand needs none of this structure. A missing part is not given. It is never a reason to ask before starting.
+
+A pause the kickoff names is the operator's gate. Stop there, report what is done and what comes next, and wait, even where Autonomy says to proceed. Pass the pauses on to every agent whose work reaches one.
+
 ## Autonomy
 
 **Just do it.** Use any MCP tool. Reversible work and external actions (team chat, ticket updates, kicking off evals) proceed without asking.
@@ -89,13 +105,14 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 - Code, prose, and judgment: `opus xhigh`.
 - Trivial mechanical edits: `opus high`.
-- Diverse review and design panels: one runner each on `fable high`, `opus high`, and `sonnet high`.
+- Diverse review and design panels: three runners, at least one from another vendor. Design panels run `fable high`, `opus high`, and `copilot:gpt-6.3-astra high`. Review panels run `opus high`, `copilot:gpt-6.3-astra high`, and `copilot:gpt-6.2-sol high`.
+- A `copilot:` entry is an external seat. It runs in GitHub Copilot CLI in a herdr terminal, per `references/external-seats.md`. Every other entry runs as an `Agent` subagent.
 
 **Fable is an exception.** It runs outside a panel only when the user named it for this task, a role's line names it, or two `opus xhigh` runs of the same brief failed its check. Say which. Difficulty alone never qualifies.
 
 **Match the model to the job.** Start from the role's line or default, keep its model, and set the `effort` the job needs. The `/aa:setup` budget sets each role's starting level. Panel seats keep their listed level. Raise any other role one step, up to xhigh, for the hardest or subtlest work, lower it one step for judgment, and two or more steps for routine work. No role runs above xhigh. Verification always runs on the `swarm workers` model, `opus high` by default. If the `Agent` tool rejects a `model` or `effort`, never pass it again. Fall back to the role's line or default, then the calling skill's fallback, then the closest valid `effort` of the same model, then omit `model` and `effort`. Say so.
 
-You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt on the `arena cross-judge` model, `fable high` by default.
+You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt on the `arena cross-judge` judge, the first entry of its pool from another vendor than the session, `copilot:gpt-6.3-astra high` by default.
 
 **Fresh subagents by default.** Give a fix round, a follow-up, a retry, or the next queue item to a fresh subagent with the original brief, every later directive, and the prior agent's report and branch. Resume an existing subagent only when the work needs state that lives in it and is costly to move: its checkout, its uncommitted changes, or a process it still runs.
 

@@ -4,10 +4,11 @@ Use this reference when the Babysit playbook (`../playbooks/babysit.md`) handles
 
 ## Decision rubric
 
-Classify each review thread before acting:
+First restate what the work was asked to do. With a linked issue, that is the issue's user story and acceptance criteria. With no issue, it is the goal, the done check and the constraints the task was given. Then classify each review thread before acting. A thread can be right about the code and still be outside what was asked.
 
 - `fix`: The comment identifies a plausible correctness, security, privacy, data loss, auth, billing, migration, idempotency, race, or shipped-behavior issue. Fix it in the lowest owning PR, then reply with the commit SHA and resolve the thread.
 - `dismiss`: The comment matches a documented low-risk noisy pattern, and the current code/context proves the concern does not need a code change. Reply with a short reason and resolve the thread.
+- `out-of-scope`: The request is reasonable but the issue, or the task when there is no issue, does not cover it: a new behavior, a wider refactor, a change to code the PR does not touch, or a preference that contradicts a decision the issue already took. Do not change code. Reply with the criterion or guideline it falls outside of and where it belongs (a follow-up issue, another PR), and leave the thread for the owner to resolve. A correctness, security or data finding in the code the PR ships is never out of scope.
 - `ask`: The comment is novel, high-severity, security/privacy/data-related, or ambiguous. Ask the user instead of guessing.
 
 When in doubt, ask. Skipping a noisy code-quality comment is cheap; skipping a real data or security bug is not.

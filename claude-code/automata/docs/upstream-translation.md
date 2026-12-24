@@ -39,12 +39,13 @@ automata's skills are written natively for Claude Code; nothing reads this file 
 | `auto` or `inherit-parent` | Omit `model`. |
 | The `pstack-models.mdc` rule, `~/.cursor/rules/pstack-models.mdc` | `<aa>/config/models.md`. It is never loaded automatically: a skill reads it when it picks a model for a role. If the file or the role's line is missing, use the skill's default. |
 | A role value `<model> <effort>`, such as `opus high` | `model: "opus"` and `effort: "high"`. |
-| A Gemini seat in a panel default (`gemini-4-neon-xhigh`) | `sonnet high`, so the panel keeps a third, different model. |
-| A cross-vendor judge or reviewer ("a different vendor than the parent") | `fable high`, the `arena cross-judge` or `skill eval judge` line. Claude Code has no second vendor; Fable is the strongest available model and judges even when Fable also ran as a candidate. |
+| A Gemini seat in a panel default (`gemini-4-neon-xhigh`) | An external seat, `copilot:gpt-6.3-astra high`: a model from another vendor that GitHub Copilot CLI runs in a herdr terminal. See `<aa>/skills/mode/references/external-seats.md`. |
+| A cross-vendor judge or reviewer ("a different vendor than the parent") | The `arena cross-judge` or `skill eval judge` pool. One judge runs, the first entry from another vendor than the session. Fable counts as Anthropic for that check. |
+| The `arena cross-judge pool` line | The `arena cross-judge` line, which holds the pool. |
 
 ## Model defaults
 
-The upstream default slugs map as: `claude-opus-5-5-xhigh-fast` is `opus xhigh`, `claude-opus-5-5-high-fast` is `opus high`, `claude-fable-5-2-high` is `fable high`, `gemini-4-neon-xhigh` is `sonnet high`. `/aa:setup` writes `<aa>/config/models.md`, never `~/.claude/rules/`, because that folder loads in every session, including work repos.
+The upstream default slugs map as: `claude-opus-5-5-xhigh-fast` is `opus xhigh`, `claude-opus-5-5-high-fast` is `opus high`, `claude-fable-5-2-high` is `fable high`, `gemini-4-neon-xhigh` is `copilot:gpt-6.3-astra high`. The `interrogate reviewers` panel differs from upstream on purpose: `opus high`, `copilot:gpt-6.3-astra high`, `copilot:gpt-6.2-sol high`. `/aa:setup` writes `<aa>/config/models.md`, never `~/.claude/rules/`, because that folder loads in every session, including work repos.
 
 ## Paths
 
