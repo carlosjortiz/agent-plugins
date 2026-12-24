@@ -95,6 +95,15 @@ function herdrWorkspaces() {
   return Array.isArray(shared?.workspaces) ? shared.workspaces : []
 }
 
+// The kind a folder's .space/config.json gives it: workspace, devspace, code, test or docs. Null: none.
+function kindIn(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, '.space', 'config.json'), 'utf8')).kind ?? null
+  } catch {
+    return null
+  }
+}
+
 // Where a folder stands. A linked worktree stands where its repository does.
 export function placeOf(dir) {
   const cwd = homeOf(dir)
@@ -102,7 +111,7 @@ export function placeOf(dir) {
   let devspace = null
   for (const dir of ancestorsUpTo(cwd, workspaces)) {
     const name = path.basename(dir).toLowerCase()
-    if (name.endsWith('-devspace') || fs.existsSync(path.join(dir, '.wade', 'devspace.config.json'))) {
+    if (name.endsWith('-devspace') || kindIn(dir) === 'devspace') {
       devspace = dir
       break
     }

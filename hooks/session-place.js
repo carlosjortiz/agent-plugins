@@ -4,7 +4,7 @@
 // records herdr keeps for its spaces, and adds one short note to the session's context: workspace,
 // devspace or repo, and where the CodeGraph indexes are. Prints nothing when the folder has no kind.
 //
-// Source: the "space.kinds" key of herdr's shared state (~/.config/herdr-app/shared.json), one
+// Sources: the folder's own .space/config.json (`kind`), which wins, then the "space.kinds" key of herdr's shared state (~/.config/herdr-app/shared.json), one
 // record per space: { kind: "workspace"|"devspace"|"code"|"test"|"docs"|null, folder, at }, or
 // { of: <space id>, folder, at } for a worktree (it takes its repo's kind). The user sets the kind
 // when a space is created or edited in herdr; nothing here guesses it from a folder's name.
@@ -25,6 +25,21 @@ const SHARED = path.join(os.homedir(), ".config", "herdr-app", "shared.json");
 const norm = (p) => path.resolve(String(p || "")).replace(/[\\/]+$/, "").toLowerCase();
 const isUnder = (dir, base) => dir === base || dir.startsWith(base + path.sep);
 const exists = (p) => { try { fs.accessSync(p); return true; } catch { return false; } };
+
+// The places above `cwd` that say what they are in their own .space/config.json. The file is the
+// source for a workspace or a devspace, so it wins over herdr's record of the same folder, and it
+// works on a machine herdr has never seen.
+function declared(cwd) {
+  const out = [];
+  for (let at = path.resolve(cwd); ; at = path.dirname(at)) {
+    try {
+      const kind = JSON.parse(fs.readFileSync(path.join(at, ".space", "config.json"), "utf8")).kind;
+      if (typeof kind === "string") out.push({ id: `file:${at}`, kind, worktree: false, repo: null, folder: at, key: norm(at), at: Infinity });
+    } catch {}
+    if (path.dirname(at) === at) break;
+  }
+  return out;
+}
 
 function records() {
   let kinds;
@@ -79,7 +94,7 @@ function codeRepos(folder) {
 
 function describe(cwd) {
   const dir = norm(cwd);
-  const recs = records();
+  const recs = [...records(), ...declared(cwd)];
   let hit = nearest(recs, dir);
   if (!hit) return null;
   let kind = hit.kind;

@@ -98,7 +98,7 @@ A task in todo moves to progress at its session's first edit or shell command (o
 Each level shows its own items and the items of everything inside it.
 
 - At a workspace root (from herdr's workspaces): the whole workspace.
-- In a devspace (a folder named `*-devspace`, or with `.wade/devspace.config.json`): the devspace and its repos.
+- In a devspace (a folder named `*-devspace`, or whose `.space/config.json` says `"kind": "devspace"`): the devspace and its repos.
 - In a code repo (`<devspace>/repos/<name>`): the items put off in that repo.
 - In any other folder of a workspace (such as `herdr-config`): that space, the first folder under the workspace root, with its subfolders.
 
@@ -120,9 +120,9 @@ node --test test/*.test.mjs
 ## GitHub project mirror
 
 One way, board to GitHub (`lib/mirror.js`): a task linked to an issue sets that issue's project item to its
-column, adding the issue to the project when it is not there. The project comes from `.wade/tasks.json`
-(`project`, nearest first) or the first `.wade/devspace.config.json` above the task's folder; the column map
-from `.wade/tasks.json`: `sync: { field, stages: { backlog, todo, progress, review, done, discarded } }`;
+column, adding the issue to the project when it is not there. The project comes from the `tasks` section of `.space/config.json`
+(`project`, nearest first) or the first `.space/config.json` above the task's folder that names one; the column map
+from that `tasks` section: `sync: { field, stages: { backlog, todo, progress, review, done, discarded } }`;
 a stage it leaves out sends nothing. `refresh-tasks`
 sends each task whose stage moved since it was last sent (`mirrored`), and a stage change of an issue's task
 starts a refresh right away. What changes on GitHub stays there; tasks with no issue stay on the board.

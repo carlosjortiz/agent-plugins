@@ -1,9 +1,10 @@
 // Board -> GitHub project: a task linked to an issue sets that issue's project item to its column.
 // One way only: what changes on GitHub stays there, and tasks with no issue stay on the board.
 // A task mirrors when the folders above it give both a project and the column map:
-//   .wade/tasks.json, nearest first, key by key: `sync: { field, stages: { <board stage>: <status> } }`
-//   and `project: { owner, number, scope }`, else the first .wade/devspace.config.json above it
-//   ({ owner, projectNumber, projectScope }).
+//   the `tasks` section of each .space/config.json, nearest first, key by key:
+//   `sync: { field, stages: { <board stage>: <status> } }` and `project: { owner, number, scope }`,
+//   else the first .space/config.json above it that names a project
+//   ({ owner, projectNumber, projectScope }, a devspace's).
 import fs from 'node:fs'
 import path from 'node:path'
 import { webOf } from './git.js'
@@ -23,9 +24,9 @@ export function mirrorOf(dir) {
   const files = []
   let devspace = null
   for (let at = path.resolve(dir); ; at = path.dirname(at)) {
-    const settings = readJson(path.join(at, '.wade', 'tasks.json'))
-    if (settings) files.push(settings)
-    devspace ??= readJson(path.join(at, '.wade', 'devspace.config.json'))
+    const config = readJson(path.join(at, '.space', 'config.json'))
+    if (config?.tasks) files.push(config.tasks)
+    if (config?.projectNumber) devspace ??= config
     if (path.dirname(at) === at) break
   }
   const settings = Object.assign({}, ...files.reverse())
