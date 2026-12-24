@@ -17,3 +17,5 @@ The skill-scope launcher (`D:\personal\py-script-tools\skill-scope\claude.ps1`) 
 `board` is not a plugin: Claude Code reaches it through `~/bin/board`, hooks in the global `~/.claude/settings.json` and the `task-board` skill, so it works in every root, `D:\work` included.
 
 `hooks/` holds plain scripts, not plugins: each agent calls them from its own hook settings (Claude Code: `SessionStart` in the global `~/.claude/settings.json`).
+
+`hooks/copilot/` holds GitHub Copilot CLI hook files, each linked into `~/.copilot/hooks/` with a file symlink (`mklink`). `secret-files.json` runs `envs guard` (`D:\personal\py-script-tools\envs`) before every tool call, the same command Claude Code runs from the `PreToolUse` entry of the global `~/.claude/settings.json`: one guard that refuses direct reads of secret config files in both agents.
