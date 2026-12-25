@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import {
   ChecksUnavailable,
   WatcherQueryError,
@@ -538,18 +538,21 @@ describe("context and stack discovery", () => {
   it("requests and parses fork identity from gh before stack discovery", () => {
     const directory = mkdtempSync(join(tmpdir(), "watch-pr-fork-"));
     try {
-      writeFileSync(join(directory, "gh"), `#!/bin/sh
-case "$*" in
-  *number,headRefName,baseRefName,isCrossRepository*) ;;
-  *) exit 2 ;;
-esac
-printf '%s\\n' '[{"number":42,"headRefName":"feature","baseRefName":"main","isCrossRepository":true}]'
-`, { mode: 0o755 });
+      const fakeGh = join(directory, "fake-gh.js");
+      writeFileSync(fakeGh, `
+        if (!process.argv.includes("number,headRefName,baseRefName,isCrossRepository")) process.exit(2);
+        console.log(JSON.stringify([{ number: 42, headRefName: "feature", baseRefName: "main", isCrossRepository: true }]));
+      `);
+      if (process.platform === "win32")
+        writeFileSync(join(directory, "gh.cmd"), `@"${process.execPath}" "${fakeGh}" %*\r\n`);
+      else
+        writeFileSync(join(directory, "gh"), `#!/bin/sh\nexec "${process.execPath}" "${fakeGh}" "$@"\n`, { mode: 0o755 });
+      const pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
       const program = `import { GhGitHubReader } from ${JSON.stringify(import.meta.dir + "/github.ts")};
         console.log(JSON.stringify(await new GhGitHubReader().openPullRequests({ owner: "owner", repo: "repo" })));`;
       const child = spawnSync(process.execPath, ["-e", program], {
         encoding: "utf8", timeout: 2000,
-        env: { ...process.env, PATH: directory + ":" + process.env.PATH },
+        env: { ...process.env, [pathKey]: directory + delimiter + process.env[pathKey] },
       });
       expect(child.error).toBeUndefined();
       expect(child.status).toBe(0);
