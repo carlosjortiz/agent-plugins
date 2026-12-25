@@ -107,6 +107,7 @@ describe("snapshot query planning", () => {
     expect(snapshot.ci.kind).toBe("ci-pending");
     expect(reader.calls).toEqual([
       "pullRequest",
+      "requestedReviewers",
       "reviewThreadPage:null",
       "checksFastPath",
     ]);
@@ -152,6 +153,126 @@ describe("snapshot query planning", () => {
   });
 });
 
+describe("requested reviews", () => {
+  const copilot = "copilot-pull-request-reviewer";
+  const snapshot = (options: Parameters<typeof fakeReader>[0]) =>
+    readSnapshot({
+      reader: fakeReader(options),
+      context: context(1),
+      pendingHistory: "omit",
+      allowDraft: false,
+    });
+
+  it("waits for a review that was requested and has not arrived", async () => {
+    const waiting = {
+      kind: "waiting",
+      reason: { kind: "pending-reviews", reviewers: [copilot] },
+    };
+    const row = await snapshot({ requestedReviewers: [copilot] });
+    expect(classifyPr(row)).toMatchObject(waiting);
+    expect(selectTierMajorStackDecision([row])).toMatchObject(waiting);
+  });
+
+  it("reports open threads without waiting for the other reviews", async () => {
+    const row = await snapshot({
+      requestedReviewers: [copilot],
+      threads: [
+        {
+          id: "thread",
+          firstComment: null,
+          isBugbot: false,
+          bugbotReviewPasses: 0,
+        },
+      ],
+    });
+    expect(classifyPr(row)).toMatchObject({
+      kind: "blocker",
+      blocker: { kind: "review-threads" },
+    });
+  });
+
+  it("does not hold a queued stack, which is already approved", async () => {
+    const pr = context(1);
+    const row = await snapshot({ requestedReviewers: [copilot] });
+    const state = applyQueueSnapshot(
+      createQueueState([pr], 0),
+      row,
+      0,
+      options
+    ).state;
+    expect(evaluateQueue(state, 0, options)).toMatchObject({
+      kind: "waiting",
+      reason: { kind: "merge-queue" },
+    });
+  });
+
+  for (const arrives of [true, false])
+    it(`ends ${arrives ? "with the threads of the review" : "at the deadline when no review arrives"}`, async () => {
+      let now = 0;
+      const submitted = () => arrives && now >= 60;
+      const base = fakeReader();
+      const result = await runSimple({
+        dependencies: {
+          reader: {
+            ...base,
+            async requestedReviewers() {
+              return submitted() ? [] : [copilot];
+            },
+            async reviewThreadPage() {
+              return {
+                threads: submitted()
+                  ? [{ id: "new", firstComment: null, resolved: false }]
+                  : [],
+                endCursor: null,
+              };
+            },
+          },
+          clock: {
+            now: () => now,
+            observedAt: () => "2026-07-26T00:00:00.000Z",
+            async sleep(seconds) {
+              now += seconds;
+            },
+          },
+          emit() {},
+        },
+        contexts: [context(1)],
+        mode: "single",
+        statusOnly: false,
+        options: { ...options, interval: 60, timeout: 180 },
+      });
+      expect(result).toMatchObject(
+        arrives
+          ? { kind: "BLOCKER", exitCode: 3, blocker: { threads: [{ id: "new" }] } }
+          : {
+              kind: "TIMEOUT",
+              reason: { kind: "pending-reviews", reviewers: [copilot] },
+            }
+      );
+    });
+});
+
+it("is ready without CI when the repository has none", async () => {
+  const row = await readSnapshot({
+    reader: fakeReader({
+      fastPath: {
+        kind: "unusable",
+        exitCode: 1,
+        stderr: "no checks reported on the 'feature' branch",
+      },
+      commitRollups: [{ oid: "head", state: null }],
+      workflowPaths: [],
+    }),
+    context: context(1),
+    pendingHistory: "include",
+    allowDraft: false,
+  });
+  expect(classifyPr(row)).toMatchObject({
+    kind: "ready",
+    pr: { proof: { ci: { kind: "ci-absent" } } },
+  });
+});
+
 it("scans stacks tier-major so an upstack conflict outranks frontier CI", async () => {
   const frontier = await readSnapshot({
     reader: fakeReader({
@@ -194,7 +315,7 @@ it("attributes a stack wait to the PR whose checks are pending, not the bottom",
   expect(decision).toMatchObject({
     kind: "waiting",
     frontier: { number: 21 },
-    pending: [{ name: "upstack-build" }],
+    reason: { kind: "pending-checks", pending: [{ name: "upstack-build" }] },
   });
 });
 

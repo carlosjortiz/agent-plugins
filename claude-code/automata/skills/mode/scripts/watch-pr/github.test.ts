@@ -11,6 +11,7 @@ import {
   orderStack,
   parseFastCheck,
   parsePullRequest,
+  parseRequestedReviewers,
   parseReviewThreadPage,
   resolveChecks,
   resolveContext,
@@ -64,7 +65,7 @@ describe("checks fallback chain", () => {
       fastPath: { kind: "checks", checks: [] },
       rollupPages: [{ checks: [pendingCheck("fallback")], endCursor: null }],
     });
-    expect((await resolveChecks(reader, context)).checks[0].name).toBe(
+    expect((await resolveChecks(reader, context)).checks[0]?.name).toBe(
       "fallback"
     );
     expect(reader.calls).toEqual(["checksFastPath", "checkRollupPage:null"]);
@@ -82,6 +83,71 @@ describe("checks fallback chain", () => {
       ChecksUnavailable
     );
     expect(reader.calls).toEqual(["checksFastPath", "checkRollupPage:null"]);
+  });
+});
+
+describe("a pull request without checks", () => {
+  const noChecks = {
+    kind: "unusable",
+    exitCode: 1,
+    stderr: "no checks reported on the 'feature' branch",
+  } as const;
+  const copilotReview = "dynamic/agents/copilot-pull-request-reviewer";
+  const neverChecked = [{ oid: "head", state: null }] as const;
+
+  it("reads no checks when the repository has no CI", async () => {
+    for (const workflowPaths of [[], [copilotReview]]) {
+      const reader = fakeReader({
+        fastPath: noChecks,
+        commitRollups: neverChecked,
+        workflowPaths,
+      });
+      expect(await resolveChecks(reader, context)).toEqual({
+        source: "none",
+        checks: [],
+      });
+    }
+  });
+
+  it("fails closed while the checks of a repository with CI are missing", async () => {
+    const withWorkflow = fakeReader({
+      fastPath: noChecks,
+      commitRollups: neverChecked,
+      workflowPaths: [copilotReview, ".github/workflows/ci.yml"],
+    });
+    const withExternalCi = fakeReader({
+      fastPath: noChecks,
+      commitRollups: [
+        { oid: "older", state: "SUCCESS" },
+        { oid: "head", state: null },
+      ],
+      workflowPaths: [],
+    });
+    for (const reader of [withWorkflow, withExternalCi])
+      await expect(resolveChecks(reader, context)).rejects.toBeInstanceOf(
+        ChecksUnavailable
+      );
+  });
+});
+
+describe("requested reviewers", () => {
+  it("names bots, people and teams, and keeps the ones it cannot name", () => {
+    const nodes = [
+      { requestedReviewer: { login: "copilot-pull-request-reviewer" } },
+      { requestedReviewer: { login: "octocat" } },
+      { requestedReviewer: { slug: "maintainers" } },
+      { requestedReviewer: null },
+    ];
+    expect(
+      parseRequestedReviewers({
+        data: { repository: { pullRequest: { reviewRequests: { nodes } } } },
+      })
+    ).toEqual([
+      "copilot-pull-request-reviewer",
+      "octocat",
+      "maintainers",
+      "unknown reviewer",
+    ]);
   });
 });
 

@@ -87,10 +87,13 @@ export type Check =
     });
 export type FailedCheck = Extract<Check, { readonly kind: "failed" }>;
 export type PendingCheck = Extract<Check, { readonly kind: "pending" }>;
-export interface CheckRead {
+export interface ReportedChecks {
   readonly source: "gh-pr-checks" | "graphql-rollup";
   readonly checks: NonEmpty<Check>;
 }
+export type CheckRead =
+  | ReportedChecks
+  | { readonly source: "none"; readonly checks: readonly [] };
 export interface CommitRollup {
   readonly oid: string;
   readonly state: RollupState;
@@ -115,7 +118,7 @@ export type GitHubMergeAllowed =
     };
 export type GitHubMergeAssessment = GitHubMergeAllowed | GitHubMergeRefusal;
 interface CiBase {
-  readonly source: CheckRead["source"];
+  readonly source: ReportedChecks["source"];
   readonly all: NonEmpty<Check>;
   readonly hadPreviousPassingCi: boolean;
 }
@@ -142,7 +145,17 @@ export type CiClean = CiBase & {
   readonly pending: readonly [];
   readonly github: GitHubMergeAllowed;
 };
-export type CiState = CiFailing | CiGithubRejected | CiPending | CiClean;
+export interface CiAbsent {
+  readonly kind: "ci-absent";
+  readonly hadPreviousPassingCi: false;
+  readonly github: GitHubMergeAllowed;
+}
+export type CiState =
+  | CiFailing
+  | CiGithubRejected
+  | CiPending
+  | CiClean
+  | CiAbsent;
 export type PrSnapshot =
   | {
       readonly kind: "merged" | "closed";
@@ -153,6 +166,7 @@ export type PrSnapshot =
       readonly kind: "open";
       readonly context: PrContext;
       readonly facts: PullRequestFacts;
+      readonly requestedReviewers: readonly string[];
       readonly threads: readonly ReviewThread[];
       readonly ci: CiState;
       readonly reviewAutomationRunning: boolean;
@@ -163,7 +177,8 @@ export interface ReadyPr {
   readonly proof: {
     readonly mergeability: "clear";
     readonly threads: readonly [];
-    readonly ci: CiClean;
+    readonly requestedReviewers: readonly [];
+    readonly ci: CiClean | CiAbsent;
     readonly gate: {
       readonly state: "OPEN";
       readonly reviewDecision: Exclude<ReviewDecision, "CHANGES_REQUESTED">;
@@ -230,9 +245,18 @@ export type QueryFailure =
       readonly detail: string;
       readonly rawValue: string;
     };
+export type PendingWork =
+  | {
+      readonly kind: "pending-checks";
+      readonly pending: NonEmpty<PendingCheck>;
+    }
+  | {
+      readonly kind: "pending-reviews";
+      readonly reviewers: NonEmpty<string>;
+    };
 /**
  * `frontier` names the lowest unmerged PR that is actually waiting, and
- * `pending` is that PR's checks only. Pooling every row's pending under the
+ * `reason` is that PR's checks or reviews only. Pooling every row's pending under the
  * bottom PR's number misattributed upstack waits to the frontier.
  *
  * This decision serves single and `--stack` mode. Queued mode deliberately
@@ -244,7 +268,7 @@ export type QueryFailure =
 export interface WaitingDecision {
   readonly kind: "waiting";
   readonly frontier: PrContext;
-  readonly pending: NonEmpty<PendingCheck>;
+  readonly reason: PendingWork;
 }
 export type PrDecision =
   | { readonly kind: "blocker"; readonly blocker: MergeBlocker }
@@ -286,10 +310,7 @@ export type ProgressVerdict =
   | (Progress<"WAITING"> & {
       readonly frontier: PrContext;
       readonly reason:
-        | {
-            readonly kind: "pending-checks";
-            readonly pending: NonEmpty<PendingCheck>;
-          }
+        | PendingWork
         | { readonly kind: "merge-queue"; readonly unmergedCount: number };
     })
   | (Progress<"ADVANCE", "queued-stack"> & {
@@ -333,10 +354,7 @@ export type BlockerVerdict =
     });
 export type TimeoutVerdict = Terminal<"TIMEOUT", 5> & {
   readonly reason:
-    | {
-        readonly kind: "pending-checks";
-        readonly pending: NonEmpty<PendingCheck>;
-      }
+    | PendingWork
     | { readonly kind: "status-unavailable"; readonly failure: QueryFailure }
     | {
         readonly kind: "queued-stack";
@@ -404,6 +422,8 @@ export interface GitHubReader {
     after: string | null
   ): Promise<ReviewThreadPage>;
   commitRollups(context: PrContext): Promise<readonly CommitRollup[]>;
+  requestedReviewers(context: PrContext): Promise<readonly string[]>;
+  workflowPaths(repository: Repository): Promise<readonly string[]>;
 }
 export interface PollingOptions {
   readonly interval: number;

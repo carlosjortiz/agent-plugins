@@ -1,4 +1,5 @@
 import {
+  ChecksUnavailable,
   WatcherQueryError,
   resolveChecks,
   resolveReviewThreads,
@@ -67,20 +68,33 @@ export async function readSnapshot(args: {
     return { kind: "merged", context: args.context, facts };
   if (facts.state === "CLOSED")
     return { kind: "closed", context: args.context, facts };
+  // GitHub drops the request when the review is submitted. Reading the requests
+  // before the threads means a review that lands in between shows its threads.
+  const requestedReviewers = await args.reader.requestedReviewers(args.context);
   const threads = await resolveReviewThreads(args.reader, args.context);
   const checks = await resolveChecks(args.reader, args.context);
+  const all: readonly T.Check[] = checks.checks;
   const failed = nonEmpty(
-    checks.checks.filter(
+    all.filter(
       (check): check is T.FailedCheck => check.kind === "failed"
     )
   );
   const pending = nonEmpty(
-    checks.checks.filter(
+    all.filter(
       (check): check is T.PendingCheck => check.kind === "pending"
     )
   );
   let ci: T.CiState;
-  if (failed === null && pending !== null && args.pendingHistory === "omit")
+  if (checks.source === "none") {
+    const { github } = await mergeAssessment(args.reader, facts);
+    if (github.kind === "refused")
+      throw new ChecksUnavailable("checks appeared while the status was read");
+    ci = { kind: "ci-absent", hadPreviousPassingCi: false, github };
+  } else if (
+    failed === null &&
+    pending !== null &&
+    args.pendingHistory === "omit"
+  )
     ci = {
       kind: "ci-pending",
       source: checks.source,
@@ -127,9 +141,10 @@ export async function readSnapshot(args: {
     kind: "open",
     context: args.context,
     facts,
+    requestedReviewers,
     threads,
     ci,
-    reviewAutomationRunning: checks.checks.some(
+    reviewAutomationRunning: all.some(
       (check) =>
         check.kind === "pending" &&
         AUTOMATION_TOKENS.some((token) =>
@@ -180,6 +195,13 @@ function gateBlocker(
     ? null
     : { kind: "merge-gate", pr: row.context, reason };
 }
+function pendingWork(row: T.PrSnapshot): T.PendingWork | null {
+  if (row.kind !== "open") return null;
+  if (row.ci.kind === "ci-pending")
+    return { kind: "pending-checks", pending: row.ci.pending };
+  const reviewers = nonEmpty(row.requestedReviewers);
+  return reviewers === null ? null : { kind: "pending-reviews", reviewers };
+}
 function readyContribution(
   row: T.PrSnapshot,
   allowDraft: boolean
@@ -192,7 +214,8 @@ function readyContribution(
     };
   if (
     row.kind !== "open" ||
-    row.ci.kind !== "ci-clean" ||
+    (row.ci.kind !== "ci-clean" && row.ci.kind !== "ci-absent") ||
+    row.requestedReviewers.length !== 0 ||
     row.threads.length !== 0 ||
     conflictBlocker(row) !== null ||
     gateReason(row, allowDraft) !== null
@@ -206,6 +229,7 @@ function readyContribution(
     proof: {
       mergeability: "clear",
       threads: [],
+      requestedReviewers: [],
       ci: row.ci,
       gate: {
         state: "OPEN",
@@ -226,8 +250,9 @@ export function classifyPr(
     gateBlocker(row, allowDraft),
   ])
     if (blocker !== null) return { kind: "blocker", blocker };
-  if (row.kind === "open" && row.ci.kind === "ci-pending")
-    return { kind: "waiting", frontier: row.context, pending: row.ci.pending };
+  const reason = pendingWork(row);
+  if (reason !== null)
+    return { kind: "waiting", frontier: row.context, reason };
   const ready = readyContribution(row, allowDraft);
   if (ready === null) throw new Error("snapshot has no classified decision");
   return ready.kind === "merged-pr"
@@ -247,13 +272,11 @@ export function selectTierMajorStackDecision(
     const blocker = gateBlocker(row, allowDraft);
     if (blocker !== null) return { kind: "blocker", blocker };
   }
-  for (const row of rows)
-    if (row.kind === "open" && row.ci.kind === "ci-pending")
-      return {
-        kind: "waiting",
-        frontier: row.context,
-        pending: row.ci.pending,
-      };
+  for (const row of rows) {
+    const reason = pendingWork(row);
+    if (reason !== null)
+      return { kind: "waiting", frontier: row.context, reason };
+  }
   const prs = nonEmpty(
     rows
       .map((row) => readyContribution(row, allowDraft))
@@ -501,7 +524,7 @@ export async function runSimple(args: {
         kind: "WAITING",
         terminal: false,
         frontier: decision.frontier,
-        reason: { kind: "pending-checks", pending: decision.pending },
+        reason: decision.reason,
       })
     );
     return {
@@ -512,7 +535,7 @@ export async function runSimple(args: {
           kind: "TIMEOUT",
           terminal: true,
           exitCode: 5,
-          reason: { kind: "pending-checks", pending: decision.pending },
+          reason: decision.reason,
         }),
     };
   };

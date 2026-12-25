@@ -72,7 +72,7 @@ morning.
 | [Visual parity](./skills/mode/playbooks/visual-parity.md) | Pixel-exact UI equivalence between two implementations. |
 | [Authoring a skill](./skills/mode/playbooks/authoring-a-skill.md) | Writing or editing a `SKILL.md`. |
 | [Eval](./skills/mode/playbooks/eval.md) | Test how a skill or prompt change affects agent behavior, blinded. |
-| [Babysit](./skills/mode/playbooks/babysit.md) | Drive a PR or a stack to merge-ready: conflicts, review threads, CI. It runs only when you ask. It judges each review thread against the linked issue, or against the task's goal, done check and constraints when there is no issue. |
+| [Babysit](./skills/mode/playbooks/babysit.md) | Drive a PR or a stack to merge-ready: conflicts, review threads, CI. It runs only when you ask, and waits for the reviews already requested. It judges each review thread against the linked issue, or against the task's goal, done check and constraints when there is no issue. |
 | [Shipping](./skills/mode/playbooks/shipping.md) | Independently verify a green stack, then land the contiguous verified run bottom-up through GitHub by default, or Origin when its CLI resolves the repository. |
 | [Autonomous run](./skills/mode/playbooks/autonomous-run.md) | Drive a long task to completion without stopping. |
 | [Autopilot-full](./skills/mode/playbooks/autopilot-full.md) | Run independent PRs to merged with one owner per PR. A swarm verifies each code-ready head. |

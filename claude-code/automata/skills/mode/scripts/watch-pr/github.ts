@@ -7,6 +7,8 @@ export const PR_COMMIT_STATUS_QUERY =
   "\nquery PrCommitStatuses($owner: String!, $repo: String!, $pr: Int!) {\n  repository(owner: $owner, name: $repo) {\n    pullRequest(number: $pr) {\n      commits(last: 50) {\n        nodes {\n          commit {\n            oid\n            statusCheckRollup {\n              state\n            }\n          }\n        }\n      }\n    }\n  }\n}\n";
 export const PR_CHECK_ROLLUP_QUERY =
   "\nquery PrCheckRollup($owner: String!, $repo: String!, $pr: Int!, $after: String) {\n  repository(owner: $owner, name: $repo) {\n    pullRequest(number: $pr) {\n      commits(last: 1) {\n        nodes {\n          commit {\n            statusCheckRollup {\n              contexts(first: 100, after: $after) {\n                pageInfo {\n                  hasNextPage\n                  endCursor\n                }\n                nodes {\n                  __typename\n                  ... on CheckRun {\n                    name\n                    status\n                    conclusion\n                    detailsUrl\n                  }\n                  ... on StatusContext {\n                    context\n                    state\n                    targetUrl\n                  }\n                }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}\n";
+export const REVIEW_REQUESTS_QUERY =
+  "\nquery ReviewRequests($owner: String!, $repo: String!, $pr: Int!) {\n  repository(owner: $owner, name: $repo) {\n    pullRequest(number: $pr) {\n      reviewRequests(first: 100) {\n        nodes {\n          requestedReviewer {\n            ... on Bot { login }\n            ... on User { login }\n            ... on Mannequin { login }\n            ... on Team { slug }\n          }\n        }\n      }\n    }\n  }\n}\n";
 
 interface CommandResult {
   readonly code: number;
@@ -436,6 +438,18 @@ export function parsePullRequest(
     isDraft: object.isDraft,
   };
 }
+// GitHub hides a reviewer the token cannot see, such as a private team. The
+// review is still pending, so it keeps a place in the list.
+export function parseRequestedReviewers(value: unknown): readonly string[] {
+  return list(
+    at(value, ["data", "repository", "pullRequest", "reviewRequests", "nodes"]),
+    "reviewRequests.nodes"
+  ).map((node) => {
+    const reviewer = at(node, ["requestedReviewer"]);
+    if (!isRecord(reviewer)) return "unknown reviewer";
+    return string(reviewer.login ?? reviewer.slug, "requestedReviewer.login");
+  });
+}
 function graphqlArgs(
   query: string,
   context: T.PrContext
@@ -584,6 +598,21 @@ export class GhGitHubReader implements T.GitHubReader {
     if (after !== null) argv.push("-f", `after=${after}`);
     return parseReviewThreadPage(await runJson(argv));
   }
+  async requestedReviewers(context: T.PrContext): Promise<readonly string[]> {
+    return parseRequestedReviewers(
+      await runJson(graphqlArgs(REVIEW_REQUESTS_QUERY, context))
+    );
+  }
+  async workflowPaths(repository: T.Repository): Promise<readonly string[]> {
+    const value = await runJson([
+      "gh",
+      "api",
+      `repos/${repository.owner}/${repository.repo}/actions/workflows?per_page=100`,
+    ]);
+    return list(at(value, ["workflows"]), "workflows").map((workflow, index) =>
+      string(at(workflow, ["path"]), `workflows[${index}].path`)
+    );
+  }
   async commitRollups(
     context: T.PrContext
   ): Promise<readonly T.CommitRollup[]> {
@@ -610,6 +639,19 @@ export class GhGitHubReader implements T.GitHubReader {
   }
 }
 
+// GitHub lists Copilot's code review as a workflow, but it reports no checks.
+const COPILOT_REVIEW_WORKFLOW = /\/copilot-pull-request-reviewer$/;
+// A push takes a moment to register its checks, and until then GitHub reports
+// none. That is "no CI" only when nothing in the repository could report one.
+async function hasNoCi(
+  reader: T.GitHubReader,
+  context: T.PrContext
+): Promise<boolean> {
+  const commits = await reader.commitRollups(context);
+  if (commits.some((commit) => commit.state !== null)) return false;
+  const workflows = await reader.workflowPaths(context);
+  return workflows.every((path) => COPILOT_REVIEW_WORKFLOW.test(path));
+}
 export async function resolveChecks(
   reader: T.GitHubReader,
   context: T.PrContext
@@ -626,6 +668,12 @@ export async function resolveChecks(
   } while (after !== null);
   const fallback = nonEmpty(checks);
   if (fallback !== null) return { source: "graphql-rollup", checks: fallback };
+  if (
+    fast.kind === "unusable" &&
+    fast.stderr.includes("no checks reported") &&
+    (await hasNoCi(reader, context))
+  )
+    return { source: "none", checks: [] };
   const suffix =
     fast.kind === "unusable"
       ? `fast path exit=${fast.exitCode}; GraphQL rollup was empty${firstLine(fast.stderr) ? `; ${firstLine(fast.stderr)}` : ""}`

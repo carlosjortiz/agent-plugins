@@ -143,13 +143,15 @@ An open PR starts collecting blockers immediately. Checks fail, reviewers commen
 /aa:mode babysit this pr. get it green.
 ```
 
-Babysit watches the PR, with a bundled watcher on GitHub or the Origin CLI when it's available, and takes blockers in order: conflicts, then review threads, then CI. It never rebases or force-pushes. A conflict or a stale base comes back to you with the branch that needs the rebase. The comment triage is skeptical, because humans and bots file real catches and noise in the same list. Babysit judges each thread against what the work was asked to do: the linked issue's user story and acceptance criteria, or the task's goal, done check, and constraints when there is no issue. A real finding that serves that gets a fix. Noise gets dismissed with the disproof posted on the thread. A request the issue or task does not cover is declined, with a note on where it belongs. When a fix changes what the PR description says, Babysit updates the description with the same push.
+Babysit watches the PR, with a bundled watcher on GitHub or the Origin CLI when it's available, and takes blockers in order: conflicts, then review threads, then CI, then the reviews that were requested and haven't arrived. It never rebases or force-pushes. A conflict or a stale base comes back to you with the branch that needs the rebase. The comment triage is skeptical, because humans and bots file real catches and noise in the same list. Babysit judges each thread against what the work was asked to do: the linked issue's user story and acceptance criteria, or the task's goal, done check, and constraints when there is no issue. A real finding that serves that gets a fix. Noise gets dismissed with the disproof posted on the thread. A request the issue or task does not cover is declined, with a note on where it belongs. When a fix changes what the PR description says, Babysit updates the description with the same push.
 
 When all you want is status, ask smaller and Babysit answers without starting the loop:
 
 ```text
 /aa:mode check on pr 123. anything outstanding?
 ```
+
+A review that is still running counts as pending. Babysit waits for it, from a bot such as Copilot or from a person, fixes or answers what it brings, and checks the PR once more before it reports merge-ready. When the review doesn't arrive in 30 minutes, it stops and tells you whose is missing. A review you request after Babysit finishes needs a new one.
 
 Babysit stops at merge-ready. It never merges, even with everything green, because merging is a different decision.
 

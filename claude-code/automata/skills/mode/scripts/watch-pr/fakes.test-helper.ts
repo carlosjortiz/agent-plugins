@@ -21,6 +21,8 @@ export interface FakeReaderOptions {
   readonly threads?: readonly ReviewThread[];
   readonly threadPages?: readonly ReviewThreadPage[];
   readonly commitRollups?: readonly CommitRollup[];
+  readonly requestedReviewers?: readonly string[];
+  readonly workflowPaths?: readonly string[];
   readonly openPullRequests?: readonly OpenPullRequest[];
   readonly origin?: Repository | null;
   readonly current?: PrContext;
@@ -120,6 +122,14 @@ export function fakeReader(
         threads: (options.threads ?? []).map(toRawThread),
         endCursor: null,
       };
+    },
+    async requestedReviewers() {
+      calls.push("requestedReviewers");
+      return options.requestedReviewers ?? [];
+    },
+    async workflowPaths() {
+      calls.push("workflowPaths");
+      return options.workflowPaths ?? [".github/workflows/ci.yml"];
     },
     async commitRollups() {
       calls.push("commitRollups");
