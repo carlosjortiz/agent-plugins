@@ -94,11 +94,13 @@ export function issueFromBranch(branch) {
 // (linked to it, or to the issue it names), { create: title } a task for the branch's issue, or null.
 // Waiting: in backlog, or in todo with no session (herdr's Create task button). Null when the session
 // holds an open task, it held one for this branch before (closed on purpose stays closed), another
-// session works on it, or nothing waits and the branch names no issue.
+// session works on it, or nothing waits and the branch names no issue. A task counts when its session
+// works in `repo` or it was placed there: a devspace's session works on the tasks of its code repositories.
 export function autoTask({ sessionId, branch, repo, items }) {
   const issue = issueFromBranch(branch)
   if (items.some((it) => it.session?.id === sessionId && OPEN_STAGES.includes(stageOfItem(it)))) return null
-  const same = items.filter((it) => (it.branch === branch || (issue && it.issue?.number === issue)) && isUnder(it.repo ?? it.origin?.home ?? it.origin?.cwd, repo))
+  const inRepo = (it) => [it.repo, it.origin?.home ?? it.origin?.cwd].some((dir) => dir && isUnder(dir, repo))
+  const same = items.filter((it) => (it.branch === branch || (issue && it.issue?.number === issue)) && inRepo(it))
   const waits = (it) => stageOfItem(it) === 'backlog' || (stageOfItem(it) === 'todo' && !it.session)
   if (same.some((it) => it.session?.id === sessionId || (OPEN_STAGES.includes(stageOfItem(it)) && !waits(it)))) return null
   const waiting = same.find(waits)

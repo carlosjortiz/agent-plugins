@@ -444,6 +444,26 @@ test('a second session on the branch of a task under way, or one that closed its
   assert.deepEqual(tasksOf(w).map((it) => it.stage), ['done'], 'a task closed on purpose stays closed')
 })
 
+test('a session in a code repository makes no second task for one placed there and worked on from its devspace', () => {
+  const w = world()
+  const code = path.join(w.project, 'repos', 'app')
+  fs.mkdirSync(code, { recursive: true })
+  execFileSync('git', ['init', '-q', '-b', 'story/7'], { cwd: code })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: code })
+  const id = deferNew(w, 'The story')
+  board(w, ['link', id, '--issue', '7'])
+  board(w, ['take', id])
+  gate(w, 's2', { hook_event_name: 'UserPromptSubmit', prompt: 'go', cwd: code })
+  assert.equal(tasksOf(w).length, 2, 'issue 7 of the devspace is not issue 7 of the code repository')
+  board(w, ['place', id, code])
+  gate(w, 's3', { hook_event_name: 'UserPromptSubmit', prompt: 'go', cwd: code })
+  const other = tasksOf(w).find((it) => String(it.id) !== String(id))
+  board(w, ['delete', other.id, '--any'])
+  gate(w, 's3', { hook_event_name: 'UserPromptSubmit', prompt: 'go', cwd: code })
+  assert.deepEqual(tasksOf(w).map((it) => String(it.id)), [String(id)])
+  assert.equal(itemOf(w, id).session.id, 's1', 'it stays with the session of the devspace')
+})
+
 // What herdr's Create task button leaves: a task with no session, linked to its branch, in todo.
 const planned = (w, title, link) => {
   const id = /as #(\d+)/.exec(board(w, ['defer', '--title', title], { session: 'herdr' }).out)[1]
